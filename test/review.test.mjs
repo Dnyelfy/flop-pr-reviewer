@@ -71,3 +71,20 @@ test('parseMiners accepts lines and JSON', () => {
   assert.deepEqual(parseMiners(''), []);
   assert.throws(() => parseMiners('5Abc'));
 });
+
+import { candidatesFromRows, endpointOf } from '../src/discover.mjs';
+
+test('discovery keeps the cheapest offer per miner and skips own address', () => {
+  const row = (miner, minEscrow, extra) => ({ offer: { miner, minEscrow: String(minEscrow), modelHash: '0x' + '0'.repeat(64) }, ...extra });
+  const rows = [
+    row('5A', 9, { endpoint: 'https://a.example/' }),
+    row('5A', 3, { endpoint: 'https://a.example' }),
+    row('5B', 1, { venue: { endpoint: 'https://b.example' } }),
+    row('5C', 1, {}),
+    row('5ME', 0, { endpoint: 'https://me.example' }),
+    row('5D', 2, { endpoint: 'http://insecure.example' }),
+  ];
+  const c = candidatesFromRows(rows, { exclude: ['5ME'] });
+  assert.deepEqual(c.map((m) => [m.miner, m.endpoint, m.minEscrow]), [['5B', 'https://b.example', 1n], ['5A', 'https://a.example', 3n]]);
+  assert.equal(endpointOf({ offer: { endpoint: 'https://signed.example' } }), undefined);
+});

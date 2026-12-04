@@ -2,3 +2,4 @@ node_modules/
 *.keystore.json
 agent-key.json
 .env
+technocore-identity*.json

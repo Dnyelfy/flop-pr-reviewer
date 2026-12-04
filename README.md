@@ -40,8 +40,10 @@ channel ID instead of trying another miner, so escrow is never locked twice.
    ```
    The wallet also needs a small balance for transaction fees on top of the escrow.
 3. **Repository secrets:** `FLOP_KEYSTORE` = the full contents of the DID identity file **or** of `agent-key.json`; `FLOP_KEY_PASSWORD` = the keystore password (not needed for a DID file).
-4. **Repository variable** `FLOP_MINERS`: one independent miner per line, `<address> <https endpoint>`. Find miners and verify their endpoints with [signed-offer discovery](https://docs.flop.network/docs/send-to-specific-miner). Do **not** list a miner you operate: self-paid work earns nothing.
+4. **Optional repository variable** `FLOP_MINERS`. Left unset, the action picks miners that publish signed offers on the testnet mailbox (never your own address). To pin miners, list one independent miner per line, `<address> <https endpoint>`. Find miners and verify their endpoints with [signed-offer discovery](https://docs.flop.network/docs/send-to-specific-miner). Do **not** list a miner you operate: self-paid work earns nothing.
 5. Copy [`examples/flop-review.yml`](examples/flop-review.yml) to `.github/workflows/` and replace `OWNER`.
+
+**Check everything first:** Actions → *FLOP setup* → *Run workflow*. It claims the faucet and shows your DID, address, balance and the miners it can pay.
 
 Test without spending anything: set `dry-run: 'true'` and the action only prints the prompt.
 

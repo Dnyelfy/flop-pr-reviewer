@@ -41,16 +41,25 @@ async function main() {
 
   const keystore = env('FLOP_KEYSTORE');
   const password = process.env.FLOP_KEY_PASSWORD ?? '';
-  const miners = parseMiners(env('FLOP_MINERS'));
   if (!keystore) throw new Error('FLOP_KEYSTORE secret is missing (set DRY_RUN=true to test without it)');
-  if (!miners.length) throw new Error('FLOP_MINERS is empty: list at least one independent miner');
+  const indexerUrl = env('FLOP_INDEXER_URL', 'https://mailbox.testnet.flop.network');
 
   const { loadSigner, reviewOnFlop } = await import('./flop.mjs');
   const signer = await loadSigner(keystore, password);
   log(`agent wallet ${signer.address}`);
+
+  let miners = parseMiners(env('FLOP_MINERS'));
+  if (!miners.length) {
+    const { candidatesFromRows, fetchOfferRows } = await import('./discover.mjs');
+    const { encodeAddress } = await import('@polkadot/util-crypto');
+    const own = [signer.address, encodeAddress(signer.publicKey, 42)];
+    miners = candidatesFromRows(await fetchOfferRows(indexerUrl), { exclude: own }).slice(0, 5);
+    log(`FLOP_MINERS not set: discovered ${miners.length} miner(s) on the offer mailbox`);
+    if (!miners.length) throw new Error('no miner with a published endpoint was found; set the FLOP_MINERS variable');
+  }
   const out = await reviewOnFlop({
     rpc: env('FLOP_RPC', 'wss://testnet.flop.network'),
-    indexerUrl: env('FLOP_INDEXER_URL', 'https://mailbox.testnet.flop.network'),
+    indexerUrl,
     signer, miners, model, messages,
     maxFlop: flopToRaw(env('MAX_FLOP', '0.5')),
     maxTokens: Number(env('MAX_TOKENS', '700')),

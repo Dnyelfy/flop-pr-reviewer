@@ -1,0 +1,47 @@
+# Run by hand (Actions -> FLOP setup -> Run workflow).
+# Shows the agent's DID, address, balance and the miners it can pay; optionally claims the testnet faucet.
+name: FLOP setup
+on:
+  workflow_dispatch:
+    inputs:
+      claim_faucet:
+        description: Claim test FLOP from the faucet
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FLOP_KEYSTORE: ${{ secrets.FLOP_KEYSTORE }}
+      FLOP_KEY_PASSWORD: ${{ secrets.FLOP_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: npm ci --no-audit --no-fund
+      - name: Check the secret
+        run: |
+          if [ -z "$FLOP_KEYSTORE" ]; then
+            echo "::error::FLOP_KEYSTORE secret is missing. Add it in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+      - name: Claim faucet
+        if: inputs.claim_faucet
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+          if printf '%s' "$FLOP_KEYSTORE" | grep -q ed25519_seed_hex; then
+            printf '%s' "$FLOP_KEYSTORE" > "$work/id.json"
+            export FLOP_KEY_PASSWORD="$(openssl rand -hex 24)"
+            node scripts/did-to-keystore.mjs "$work/id.json" "$work/key.json"
+          else
+            printf '%s' "$FLOP_KEYSTORE" > "$work/key.json"
+          fi
+          npx --yes --package @flop-labs/cli@0.11.0 flop --network testnet \
+            --keystore "$work/key.json" --password-env FLOP_KEY_PASSWORD faucet request --json
+      - name: Wallet and miners
+        run: node scripts/setup.mjs
