@@ -4,9 +4,20 @@ import { cryptoWaitReady } from '@polkadot/util-crypto';
 import { FlopClient, runDirectSession, DirectSessionError } from '@flop-labs/sdk';
 import { rawToFlop } from './review.mjs';
 
+/**
+ * Accepts either
+ *  - a Technocore DID identity file ({ "ed25519_seed_hex": "…" }, from technocore-did-kit):
+ *    the same Ed25519 seed is the did:key and the FLOP account, or
+ *  - an encrypted Polkadot JSON keystore (from `flop keys generate`) plus its password.
+ */
 export async function loadSigner(keystoreJson, password) {
   await cryptoWaitReady();
   const json = JSON.parse(keystoreJson);
+  if (typeof json.ed25519_seed_hex === 'string') {
+    const hex = json.ed25519_seed_hex.trim().replace(/^0x/i, '');
+    if (!/^[0-9a-fA-F]{64}$/.test(hex)) throw new Error('ed25519_seed_hex must be 64 hex characters');
+    return new Keyring({ type: 'ed25519' }).addFromSeed(Uint8Array.from(Buffer.from(hex, 'hex')));
+  }
   const keyring = new Keyring({ type: 'sr25519' });
   const pair = keyring.addFromJson(json);
   pair.decodePkcs8(password); // throws on a wrong password

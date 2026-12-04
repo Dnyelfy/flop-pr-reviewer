@@ -19,16 +19,27 @@ channel ID instead of trying another miner, so escrow is never locked twice.
 
 ## Setup
 
-1. **Agent wallet.** Create a dedicated keystore with the official CLI (Node 22+):
+1. **Agent wallet.** Two options:
+   - **Your Technocore DID (recommended if you have one).** The identity file from
+     [technocore-did-kit](https://github.com/Dnyelfy/technocore-did-kit) (`{"ed25519_seed_hex": …}`)
+     is already a FLOP account: the same Ed25519 seed is the `did:key` and the wallet. No new key needed.
+     Note that this links your public DID to the address that pays for reviews.
+   - **A new key** from the official CLI (Node 22+):
+     ```bash
+     npx --yes --package @flop-labs/cli@0.11.0 flop keys generate --out agent-key.json --password-env FLOP_KEY_PASSWORD
+     ```
+2. **Fund it from the testnet faucet** (first claim 1 FLOP; later claims 10 FLOP once the previous grant paid an independent miner; max 10 FLOP per rolling 24 h).
+   The official CLI needs a keystore, so convert a DID file first (locally, nothing is sent):
    ```bash
-   npx --yes --package @flop-labs/cli@0.11.0 flop keys generate --out agent-key.json --password-env FLOP_KEY_PASSWORD
+   npm ci
+   FLOP_KEY_PASSWORD='choose-a-password' node scripts/did-to-keystore.mjs technocore-identity-xxxx.json agent-key.json
    ```
-2. **Fund it from the testnet faucet** (first claim 1 FLOP; later claims 10 FLOP once the previous grant paid an independent miner; max 10 FLOP per rolling 24 h):
+   Then claim:
    ```bash
    npx --yes --package @flop-labs/cli@0.11.0 flop --network testnet --keystore agent-key.json --password-env FLOP_KEY_PASSWORD faucet request
    ```
    The wallet also needs a small balance for transaction fees on top of the escrow.
-3. **Repository secrets:** `FLOP_KEYSTORE` = the full contents of `agent-key.json`, `FLOP_KEY_PASSWORD` = its password.
+3. **Repository secrets:** `FLOP_KEYSTORE` = the full contents of the DID identity file **or** of `agent-key.json`; `FLOP_KEY_PASSWORD` = the keystore password (not needed for a DID file).
 4. **Repository variable** `FLOP_MINERS`: one independent miner per line, `<address> <https endpoint>`. Find miners and verify their endpoints with [signed-offer discovery](https://docs.flop.network/docs/send-to-specific-miner). Do **not** list a miner you operate: self-paid work earns nothing.
 5. Copy [`examples/flop-review.yml`](examples/flop-review.yml) to `.github/workflows/` and replace `OWNER`.
 
@@ -38,7 +49,7 @@ Test without spending anything: set `dry-run: 'true'` and the action only prints
 
 | input | default | |
 |---|---|---|
-| `flop-keystore` / `flop-key-password` | | agent wallet (secrets) |
+| `flop-keystore` / `flop-key-password` | | DID identity file or encrypted keystore, and its password (secrets) |
 | `miners` | | `<address> <endpoint>` per line, or JSON |
 | `model` | `qwen/qwen3-30b-a3b-fp8` | |
 | `max-flop` | `0.5` | escrow ceiling per review |
@@ -62,7 +73,7 @@ npm test
 Bu Action, pull request'leri FLOP Network testnetindeki bağımsız bir miner'a
 ödeme yaparak açık bir modelle inceler ve sonucu PR'a yorum olarak yazar. Her
 inceleme tamamlanmış, doğrulanmış bir çıkarım oturumudur. Kurulum için yukarıdaki
-adımları izleyin. Kendi miner'ınızı listeye eklemeyin, aksi hâlde yapılan iş sayılmaz.
+adımları izleyin. technocore-did-kit ile oluşturduğunuz DID dosyası doğrudan cüzdan olarak kullanılabilir. Kendi miner'ınızı listeye eklemeyin, aksi hâlde yapılan iş sayılmaz.
 
 ## Security
 

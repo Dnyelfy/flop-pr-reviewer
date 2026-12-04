@@ -3,7 +3,7 @@ description: Reviews pull requests with an open model and pays the miner in FLOP
 branding: { icon: eye, color: purple }
 inputs:
   github-token: { description: Token used to read the PR and write the comment, default: '${{ github.token }}' }
-  flop-keystore: { description: Encrypted Polkadot JSON keystore of the agent wallet (contents, from a secret), required: false, default: '' }
+  flop-keystore: { description: Technocore DID identity file (ed25519_seed_hex) or encrypted Polkadot JSON keystore of the agent wallet (contents, from a secret), required: false, default: '' }
   flop-key-password: { description: Keystore password (from a secret), required: false, default: '' }
   miners: { description: 'Independent miners to try, one "<address> <endpoint>" per line, or JSON', required: false, default: '' }
   model: { description: Model id, required: false, default: qwen/qwen3-30b-a3b-fp8 }
