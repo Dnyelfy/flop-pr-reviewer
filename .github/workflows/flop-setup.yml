@@ -8,6 +8,10 @@ on:
         description: Claim test FLOP from the faucet
         type: boolean
         default: true
+      probe:
+        description: Probe mailbox paths (debugging)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -57,3 +61,5 @@ jobs:
           exit 1
       - name: Wallet and miners
         run: node scripts/setup.mjs
+        env:
+          PROBE: ${{ inputs.probe }}

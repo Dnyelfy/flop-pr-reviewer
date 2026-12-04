@@ -50,8 +50,28 @@ try {
     say(JSON.stringify({ venue: rows[0].venue, venueVerified: rows[0].venueVerified, onChainFacts: rows[0].onChainFacts, publishedAt: rows[0].publishedAt }, null, 2).slice(0, 3000));
     say('```');
   }
+  const withVenue = rows.filter((r) => r.venue);
+  say('');
+  say(`rows with a venue: ${withVenue.length}, venueVerified: ${rows.filter((r) => r.venueVerified).length}, distinct miners: ${new Set(rows.map((r) => r.offer?.miner)).size}`);
+  if (withVenue[0]) say('venue example: `' + JSON.stringify(withVenue[0].venue).slice(0, 800) + '`');
 } catch (err) {
   say(`offer discovery failed: ${err.message}`);
+}
+
+// Read-only probe of mailbox paths that might list signed miner endpoint ads.
+if (env('PROBE', 'false') === 'true') {
+  const base = env('FLOP_INDEXER_URL', 'https://mailbox.testnet.flop.network');
+  say('');
+  say('## Mailbox probe');
+  for (const path of ['/api/stats', '/api/endpoint-ads', '/api/miner-endpoints', '/api/endpoints', '/api/miners', '/api/venues', '/api/miner-ads', '/api/ads', '/api']) {
+    try {
+      const res = await fetch(base + path, { signal: AbortSignal.timeout(10_000) });
+      const text = (await res.text()).replace(/\s+/g, ' ');
+      say(`- ${path} -> ${res.status}: \`${text.slice(0, 400)}\``);
+    } catch (err) {
+      say(`- ${path} -> ${err.message}`);
+    }
+  }
 }
 
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, out.join('\n') + '\n');
