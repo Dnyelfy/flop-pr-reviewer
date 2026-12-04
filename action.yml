@@ -1,0 +1,43 @@
+name: FLOP PR Reviewer
+description: Reviews pull requests with an open model and pays the miner in FLOP on FLOP Network testnet.
+branding: { icon: eye, color: purple }
+inputs:
+  github-token: { description: Token used to read the PR and write the comment, default: '${{ github.token }}' }
+  flop-keystore: { description: Encrypted Polkadot JSON keystore of the agent wallet (contents, from a secret), required: false, default: '' }
+  flop-key-password: { description: Keystore password (from a secret), required: false, default: '' }
+  miners: { description: 'Independent miners to try, one "<address> <endpoint>" per line, or JSON', required: false, default: '' }
+  model: { description: Model id, required: false, default: qwen/qwen3-30b-a3b-fp8 }
+  max-flop: { description: Escrow ceiling per review in FLOP, required: false, default: '0.5' }
+  max-tokens: { description: Completion token limit (60 s turn deadline applies), required: false, default: '700' }
+  max-diff-chars: { description: Diff characters sent to the model, required: false, default: '14000' }
+  language: { description: Review language, tr or en, required: false, default: tr }
+  review-drafts: { description: Also review draft PRs, required: false, default: 'false' }
+  dry-run: { description: Print the prompt and spend nothing, required: false, default: 'false' }
+  rpc: { description: FLOP RPC endpoint, required: false, default: 'wss://testnet.flop.network' }
+  indexer-url: { description: Signed offer mailbox, required: false, default: 'https://mailbox.testnet.flop.network' }
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with: { node-version: '22' }
+    - name: Install
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: npm ci --omit=dev --no-audit --no-fund
+    - name: Review
+      shell: bash
+      run: node "${{ github.action_path }}/src/index.mjs"
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        FLOP_KEYSTORE: ${{ inputs.flop-keystore }}
+        FLOP_KEY_PASSWORD: ${{ inputs.flop-key-password }}
+        FLOP_MINERS: ${{ inputs.miners }}
+        FLOP_MODEL: ${{ inputs.model }}
+        MAX_FLOP: ${{ inputs.max-flop }}
+        MAX_TOKENS: ${{ inputs.max-tokens }}
+        MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
+        REVIEW_LANGUAGE: ${{ inputs.language }}
+        REVIEW_DRAFTS: ${{ inputs.review-drafts }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        FLOP_RPC: ${{ inputs.rpc }}
+        FLOP_INDEXER_URL: ${{ inputs.indexer-url }}

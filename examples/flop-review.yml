@@ -1,0 +1,24 @@
+# Copy to .github/workflows/flop-review.yml in the repository you want reviewed.
+name: FLOP PR Review
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review]
+permissions:
+  contents: read
+  pull-requests: write
+concurrency:
+  group: flop-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: false   # never abort a paid session halfway
+jobs:
+  review:
+    # Forks get no secrets; skip them instead of failing.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: OWNER/flop-pr-reviewer@main
+        with:
+          flop-keystore: ${{ secrets.FLOP_KEYSTORE }}
+          flop-key-password: ${{ secrets.FLOP_KEY_PASSWORD }}
+          miners: ${{ vars.FLOP_MINERS }}
+          language: tr
