@@ -9,14 +9,37 @@ import { rawToFlop } from './review.mjs';
  *  - a Technocore DID identity file ({ "ed25519_seed_hex": "…" }, from technocore-did-kit):
  *    the same Ed25519 seed is the did:key and the FLOP account, or
  *  - an encrypted Polkadot JSON keystore (from `flop keys generate`) plus its password.
+ *
+ * seedHexFrom: the Ed25519 seed hex in a DID identity, or undefined for anything else.
+ * Tolerates what people paste: the whole file, only its "ed25519_seed_hex": "…" line, or the bare hex.
  */
+export function seedHexFrom(text) {
+  const s = String(text).trim();
+  let json;
+  try { json = JSON.parse(s); } catch { /* not JSON on its own */ }
+  if (typeof json === 'string') return seedHexFrom(json);
+  if (json && typeof json === 'object') {
+    return typeof json.ed25519_seed_hex === 'string' ? checkSeed(json.ed25519_seed_hex) : undefined;
+  }
+  const m = s.match(/"?ed25519_seed_hex"?\s*:\s*"?((?:0x)?[0-9a-fA-F]+)"?/);
+  if (m) return checkSeed(m[1]);
+  if (/^(0x)?[0-9a-fA-F]{64}$/.test(s)) return checkSeed(s);
+  return undefined;
+}
+
+function checkSeed(value) {
+  const hex = value.trim().replace(/^0x/i, '');
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) throw new Error('ed25519_seed_hex must be 64 hex characters');
+  return hex.toLowerCase();
+}
+
 export async function loadSigner(keystoreJson, password) {
   await cryptoWaitReady();
-  const json = JSON.parse(keystoreJson);
-  if (typeof json.ed25519_seed_hex === 'string') {
-    const hex = json.ed25519_seed_hex.trim().replace(/^0x/i, '');
-    if (!/^[0-9a-fA-F]{64}$/.test(hex)) throw new Error('ed25519_seed_hex must be 64 hex characters');
-    return new Keyring({ type: 'ed25519' }).addFromSeed(Uint8Array.from(Buffer.from(hex, 'hex')));
+  const seedHex = seedHexFrom(keystoreJson);
+  if (seedHex) return new Keyring({ type: 'ed25519' }).addFromSeed(Uint8Array.from(Buffer.from(seedHex, 'hex')));
+  let json;
+  try { json = JSON.parse(keystoreJson); } catch {
+    throw new Error('FLOP_KEYSTORE is neither a DID identity (ed25519_seed_hex) nor a JSON keystore');
   }
   const keyring = new Keyring({ type: 'sr25519' });
   const pair = keyring.addFromJson(json);

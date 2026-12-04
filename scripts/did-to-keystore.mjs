@@ -6,7 +6,7 @@
 //   FLOP_KEY_PASSWORD='…' node scripts/did-to-keystore.mjs technocore-identity-xxxx.json agent-key.json
 import { readFileSync, writeFileSync } from 'node:fs';
 import { encodeAddress } from '@polkadot/util-crypto';
-import { loadSigner } from '../src/flop.mjs';
+import { loadSigner, seedHexFrom } from '../src/flop.mjs';
 
 const [input, output] = process.argv.slice(2);
 const password = process.env.FLOP_KEY_PASSWORD;
@@ -19,8 +19,8 @@ if (!password || password.length < 8) {
   process.exit(2);
 }
 const raw = readFileSync(input, 'utf8');
-if (typeof JSON.parse(raw).ed25519_seed_hex !== 'string') {
-  console.error(`${input} has no ed25519_seed_hex field`);
+if (!seedHexFrom(raw)) {
+  console.error(`${input} holds no ed25519_seed_hex`);
   process.exit(2);
 }
 const pair = await loadSigner(raw, '');

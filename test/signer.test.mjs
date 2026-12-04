@@ -25,3 +25,21 @@ test('an encrypted keystore loads and the converted keystore round-trips', async
   assert.equal(back.type, 'ed25519');
   await assert.rejects(loadSigner(JSON.stringify(did.toJson('password1')), 'wrong'));
 });
+
+import { seedHexFrom } from '../src/flop.mjs';
+
+test('the seed is found in every way people paste it', async () => {
+  const forms = [
+    JSON.stringify({ ed25519_seed_hex: SEED_HEX, did: 'did:key:z6Mk' }),
+    `"ed25519_seed_hex": "${SEED_HEX}"`,
+    `"ed25519_seed_hex": "${SEED_HEX}",`,
+    `  "ed25519_seed_hex":"0x${SEED_HEX}"\n`,
+    SEED_HEX,
+  ];
+  for (const f of forms) assert.equal(seedHexFrom(f), SEED_HEX, f);
+  const a = await loadSigner(forms[1], '');
+  const b = await loadSigner(forms[0], '');
+  assert.equal(a.address, b.address);
+  assert.equal(seedHexFrom('{"encoded":"x","encoding":{}}'), undefined);
+  assert.throws(() => seedHexFrom('"ed25519_seed_hex": "abcd"'), /64 hex/);
+});

@@ -34,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-          if printf '%s' "$FLOP_KEYSTORE" | grep -q ed25519_seed_hex; then
+          if printf '%s' "$FLOP_KEYSTORE" | grep -qiE 'ed25519_seed_hex|^\s*(0x)?[0-9a-f]{64}\s*$'; then
             printf '%s' "$FLOP_KEYSTORE" > "$work/id.json"
             export FLOP_KEY_PASSWORD="$(openssl rand -hex 24)"
             node scripts/did-to-keystore.mjs "$work/id.json" "$work/key.json"
