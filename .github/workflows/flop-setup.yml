@@ -41,7 +41,19 @@ jobs:
           else
             printf '%s' "$FLOP_KEYSTORE" > "$work/key.json"
           fi
-          npx --yes --package @flop-labs/cli@0.11.0 flop --network testnet \
-            --keystore "$work/key.json" --password-env FLOP_KEY_PASSWORD faucet request --json
+          npm i -g --no-audit --no-fund @flop-labs/cli@0.11.0 >/dev/null 2>&1
+          # The faucet answers 503 faucet_busy when its queue is full; nothing is paid then. Retry a few times.
+          for attempt in 1 2 3 4 5 6 7 8; do
+            if flop --network testnet --keystore "$work/key.json" --password-env FLOP_KEY_PASSWORD \
+                 faucet request --json > "$work/out.json" 2>&1; then
+              cat "$work/out.json"; exit 0
+            fi
+            cat "$work/out.json"
+            grep -q '"retryable": true' "$work/out.json" || exit 1
+            wait_s=$(grep -o '"retry_after_seconds": [0-9]*' "$work/out.json" | grep -o '[0-9]*$' || echo 30)
+            [ "${wait_s:-0}" -gt 300 ] && { echo "faucet asks to wait ${wait_s}s; try again later"; exit 1; }
+            echo "attempt $attempt: retrying in $((wait_s + 5))s"; sleep $((wait_s + 5))
+          done
+          exit 1
       - name: Wallet and miners
         run: node scripts/setup.mjs

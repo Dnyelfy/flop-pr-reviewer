@@ -45,6 +45,10 @@ try {
     say('');
     say('Offer rows carry no endpoint field. First row keys, for debugging:');
     say('`' + JSON.stringify(Object.keys(rows[0])) + '` / offer: `' + JSON.stringify(Object.keys(rows[0].offer ?? {})) + '`');
+    say('');
+    say('```json');
+    say(JSON.stringify({ venue: rows[0].venue, venueVerified: rows[0].venueVerified, onChainFacts: rows[0].onChainFacts, publishedAt: rows[0].publishedAt }, null, 2).slice(0, 3000));
+    say('```');
   }
 } catch (err) {
   say(`offer discovery failed: ${err.message}`);
