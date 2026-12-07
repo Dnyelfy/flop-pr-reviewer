@@ -18,7 +18,7 @@ const address = encodeAddress(signer.publicKey, 42);
 say(`## FLOP agent`);
 say('');
 if (signer.type === 'ed25519') say(`- DID: \`did:key:z${base58Encode(Uint8Array.from([0xed, 0x01, ...signer.publicKey]))}\``);
-say(`- address: \`${address}\``);
+say(`- address: \`${address}\` ([explorer](https://testnet.flopscan.io/account/${address}))`);
 
 try {
   const client = await FlopClient.createWithKeypair(env('FLOP_RPC', 'wss://testnet.flop.network'), signer);

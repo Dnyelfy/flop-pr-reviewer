@@ -47,22 +47,37 @@ export async function loadSigner(keystoreJson, password) {
   return pair;
 }
 
+/** Free balance in raw units at the finalized head. */
+export async function freeBalance(api, address) {
+  const head = await api.rpc.chain.getFinalizedHead();
+  const acct = await (await api.at(head)).query.system.account(address);
+  return BigInt(acct.data.free.toString());
+}
+
 /**
- * Try the configured miners in order. Only signed offers are taken (via "offer"),
- * so the price is the miner's published terms and never above maxFlop.
- * A failure after a channel exists is NOT retried on another miner: its escrow
- * must be recovered first, and the channel ID is reported for that.
+ * Try candidates in order: [{ source, miner, endpoint, via, maxFlop (raw), indexerUrl }].
+ * "offer" candidates take only miner-signed terms; "auto" (pick directories whose miners open
+ * by force) may fall back to a force-open within maxFlop.
+ * Before each try the wallet must hold maxFlop + feeReserve, so no fee is paid for an open that
+ * cannot be funded. A failure after a channel exists is NOT retried on another miner: its
+ * escrow must be recovered first, and the channel ID is reported for that.
  */
-export async function reviewOnFlop({ rpc, indexerUrl, signer, miners, model, messages, maxFlop, maxTokens, log }) {
+export async function reviewOnFlop({ rpc, signer, candidates, model, messages, maxTokens, feeReserve, log }) {
   const client = await FlopClient.createWithKeypair(rpc, signer);
   const errors = [];
   try {
-    for (const { miner, endpoint } of miners) {
-      log(`trying miner ${miner} at ${endpoint}`);
+    const balance = await freeBalance(client.api, signer.address);
+    log(`wallet balance ${rawToFlop(balance)} FLOP`);
+    for (const c of candidates) {
+      if (balance < c.maxFlop + feeReserve) {
+        errors.push(`${c.source} ${c.miner}: needs ${rawToFlop(c.maxFlop)} + ${rawToFlop(feeReserve)} FLOP for fees, wallet has ${rawToFlop(balance)}`);
+        continue;
+      }
+      log(`trying ${c.source} miner ${c.miner} at ${c.endpoint} (${c.via}, escrow ${rawToFlop(c.maxFlop)} FLOP)`);
       try {
         const result = await runDirectSession({
-          api: client.api, signer, miner, model, messages, maxFlop, maxTokens,
-          via: 'offer', endpoint, indexerUrl,
+          api: client.api, signer, miner: c.miner, model, messages, maxFlop: c.maxFlop, maxTokens,
+          via: c.via, endpoint: c.endpoint, indexerUrl: c.indexerUrl,
         });
         const receipt = result.receipts?.[0];
         const paid = result.settlement && 'minerPaid' in result.settlement ? rawToFlop(result.settlement.minerPaid) : undefined;
@@ -81,12 +96,14 @@ export async function reviewOnFlop({ rpc, indexerUrl, signer, miners, model, mes
           e.diagnostics = err.diagnostics;
           throw e;
         }
-        errors.push(`${miner}: ${err.message}`);
-        log(`miner ${miner} unavailable: ${err.message}`);
+        errors.push(`${c.source} ${c.miner}: ${err.message}`);
+        log(`miner ${c.miner} unavailable: ${err.message}`);
       }
     }
   } finally {
     await client.disconnect().catch(() => {});
   }
-  throw new Error(`no miner accepted the session:\n${errors.join('\n')}`);
+  const e = new Error(`no miner accepted the session:\n${errors.join('\n')}`);
+  e.unfunded = errors.length > 0 && errors.every((x) => x.includes('for fees, wallet has'));
+  throw e;
 }

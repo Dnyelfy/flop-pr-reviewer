@@ -10,9 +10,10 @@ checks the signed receipt, settles, and posts the review as a PR comment.
 ## How it works
 
 1. Reads the PR diff, skipping lock files, binaries and build output, and caps its size.
-2. Takes a **signed offer** from one of your configured miners (`runDirectSession`, `via: "offer"`, SDK `@flop-labs/sdk@0.15.0`), so the price is the miner's published terms and never more than `max-flop`.
-3. Sends one chat turn (`qwen/qwen3-30b-a3b-fp8` by default), verifies the receipt, and settles.
-4. Writes or updates a single comment on the PR with the review and the session details (miner, channel, FLOP paid, settle tx).
+2. Finds a miner: pinned `FLOP_MINERS` first, then miner-signed offers that a community feed ([FLOPMesh](https://flopmesh.com)) lists with endpoints (FLOP's own mailbox signs offers but lists no endpoints). Only signed offers are taken (`via: "offer"`), verified again by the SDK (`@flop-labs/sdk@0.15.0`), and the escrow never exceeds `max-flop`.
+3. Checks that the wallet holds the escrow plus `fee-reserve` (opening a channel can cost 2 FLOP or more since the 4 December runtime upgrade); otherwise it spends nothing and leaves a warning.
+4. Sends one chat turn (`qwen/qwen3-14b` by default), verifies the receipt, and settles.
+5. Writes or updates a single comment on the PR with the review and the session details (miner, channel, FLOP paid, settle tx).
 
 If a session fails **after** its channel is open, the action stops and prints the
 channel ID instead of trying another miner, so escrow is never locked twice.
@@ -43,7 +44,7 @@ channel ID instead of trying another miner, so escrow is never locked twice.
 4. **Optional repository variable** `FLOP_MINERS`. Left unset, the action picks miners that publish signed offers on the testnet mailbox (never your own address). To pin miners, list one independent miner per line, `<address> <https endpoint>`. Find miners and verify their endpoints with [signed-offer discovery](https://docs.flop.network/docs/send-to-specific-miner). Do **not** list a miner you operate: self-paid work earns nothing.
 5. Copy [`examples/flop-review.yml`](examples/flop-review.yml) to `.github/workflows/` and replace `OWNER`.
 
-**Check everything first:** Actions → *FLOP setup* → *Run workflow*. It claims the faucet and shows your DID, address, balance and the miners it can pay.
+**Check everything first:** Actions → *FLOP setup* → *Run workflow*. It claims the faucet and shows your DID, address, balance and the miners it can pay. It also runs every two hours on its own, because the testnet faucet is often busy; a refused claim costs nothing.
 
 Test without spending anything: set `dry-run: 'true'` and the action only prints the prompt.
 
@@ -53,8 +54,9 @@ Test without spending anything: set `dry-run: 'true'` and the action only prints
 |---|---|---|
 | `flop-keystore` / `flop-key-password` | | DID identity file or encrypted keystore, and its password (secrets) |
 | `miners` | | `<address> <endpoint>` per line, or JSON |
-| `model` | `qwen/qwen3-30b-a3b-fp8` | |
-| `max-flop` | `0.5` | escrow ceiling per review |
+| `model` | `qwen/qwen3-14b` | most miners serve it |
+| `max-flop` | `5` | escrow ceiling per review; cooperative close pays all of it |
+| `fee-reserve` | `2.5` | FLOP kept for the open fee |
 | `max-tokens` | `700` | the 60 s turn deadline still applies |
 | `max-diff-chars` | `14000` | diff text sent to the model |
 | `language` | `tr` | `tr` or `en` |

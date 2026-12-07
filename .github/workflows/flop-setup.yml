@@ -2,6 +2,8 @@
 # Shows the agent's DID, address, balance and the miners it can pay; optionally claims the testnet faucet.
 name: FLOP setup
 on:
+  schedule:
+    - cron: '17 */2 * * *'   # every 2 hours: retry the faucet while its queue is full (a refused claim costs nothing)
   workflow_dispatch:
     inputs:
       claim_faucet:
@@ -33,7 +35,7 @@ jobs:
             exit 1
           fi
       - name: Claim faucet
-        if: inputs.claim_faucet
+        if: github.event_name == 'schedule' || inputs.claim_faucet
         continue-on-error: true
         run: |
           set -euo pipefail

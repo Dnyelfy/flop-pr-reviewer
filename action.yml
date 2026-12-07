@@ -6,8 +6,9 @@ inputs:
   flop-keystore: { description: Technocore DID identity file (ed25519_seed_hex) or encrypted Polkadot JSON keystore of the agent wallet (contents, from a secret), required: false, default: '' }
   flop-key-password: { description: Keystore password (from a secret), required: false, default: '' }
   miners: { description: 'Independent miners to try, one "<address> <endpoint>" per line, or JSON', required: false, default: '' }
-  model: { description: Model id, required: false, default: qwen/qwen3-30b-a3b-fp8 }
-  max-flop: { description: Escrow ceiling per review in FLOP, required: false, default: '0.5' }
+  model: { description: Model id from the testnet catalog, required: false, default: qwen/qwen3-14b }
+  max-flop: { description: Escrow ceiling per review in FLOP (cooperative close pays the miner all of it), required: false, default: '5' }
+  fee-reserve: { description: FLOP kept back for the channel open fee, required: false, default: '2.5' }
   max-tokens: { description: Completion token limit (60 s turn deadline applies), required: false, default: '700' }
   max-diff-chars: { description: Diff characters sent to the model, required: false, default: '14000' }
   language: { description: Review language, tr or en, required: false, default: tr }
@@ -34,6 +35,7 @@ runs:
         FLOP_MINERS: ${{ inputs.miners }}
         FLOP_MODEL: ${{ inputs.model }}
         MAX_FLOP: ${{ inputs.max-flop }}
+        FEE_RESERVE_FLOP: ${{ inputs.fee-reserve }}
         MAX_TOKENS: ${{ inputs.max-tokens }}
         MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
         REVIEW_LANGUAGE: ${{ inputs.language }}

@@ -85,6 +85,9 @@ test('discovery keeps the cheapest offer per miner and skips own address', () =>
     row('5D', 2, { endpoint: 'http://insecure.example' }),
   ];
   const c = candidatesFromRows(rows, { exclude: ['5ME'] });
+  assert.deepEqual(candidatesFromRows(rows, { exclude: ['5ME'], maxEscrow: 2n }).map((m) => m.miner), ['5B']);
+  assert.deepEqual(candidatesFromRows([{ ...rows[0], model_slug: 'x', routable: true }], { model: 'y' }), []);
+  assert.deepEqual(candidatesFromRows([{ ...rows[0], routable: false }]), []);
   assert.deepEqual(c.map((m) => [m.miner, m.endpoint, m.minEscrow]), [['5B', 'https://b.example', 1n], ['5A', 'https://a.example', 3n]]);
   assert.equal(endpointOf({ offer: { endpoint: 'https://signed.example' } }), undefined);
 });
