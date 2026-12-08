@@ -6,8 +6,8 @@ import { appendFileSync } from 'node:fs';
 import { base58Encode, encodeAddress } from '@polkadot/util-crypto';
 import { FlopClient } from '@flop-labs/sdk';
 import { loadSigner } from '../src/flop.mjs';
-import { candidatesFromRows, fetchOfferRows } from '../src/discover.mjs';
-import { rawToFlop } from '../src/review.mjs';
+import { candidatesFromRows, fetchOfferRows, modelHashOf } from '../src/discover.mjs';
+import { flopToRaw, rawToFlop } from '../src/review.mjs';
 
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
 const out = [];
@@ -34,26 +34,16 @@ try {
 }
 
 say('');
-say('## Miners with signed offers');
+const model = env('FLOP_MODEL', 'qwen/qwen3-14b');
+const maxFlop = flopToRaw(env('MAX_FLOP', '5'));
+say(`## Miners for ${model} (escrow up to ${rawToFlop(maxFlop)} FLOP)`);
 say('');
 try {
-  const rows = await fetchOfferRows(env('FLOP_INDEXER_URL', 'https://mailbox.testnet.flop.network'));
-  const miners = candidatesFromRows(rows, { exclude: [address, signer.address] });
-  say(`${rows.length} offer row(s), ${miners.length} miner(s) with a published https endpoint.`);
-  for (const m of miners.slice(0, 15)) say(`- \`${m.miner}\` ${m.endpoint} (min escrow ${rawToFlop(m.minEscrow)} FLOP)`);
-  if (rows.length && !miners.length) {
-    say('');
-    say('Offer rows carry no endpoint field. First row keys, for debugging:');
-    say('`' + JSON.stringify(Object.keys(rows[0])) + '` / offer: `' + JSON.stringify(Object.keys(rows[0].offer ?? {})) + '`');
-    say('');
-    say('```json');
-    say(JSON.stringify({ venue: rows[0].venue, venueVerified: rows[0].venueVerified, onChainFacts: rows[0].onChainFacts, publishedAt: rows[0].publishedAt }, null, 2).slice(0, 3000));
-    say('```');
-  }
-  const withVenue = rows.filter((r) => r.venue);
-  say('');
-  say(`rows with a venue: ${withVenue.length}, venueVerified: ${rows.filter((r) => r.venueVerified).length}, distinct miners: ${new Set(rows.map((r) => r.offer?.miner)).size}`);
-  if (withVenue[0]) say('venue example: `' + JSON.stringify(withVenue[0].venue).slice(0, 800) + '`');
+  const modelHash = await modelHashOf(env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network/v1'), model);
+  const rows = await fetchOfferRows(env('FLOP_DIRECTORY_URL', 'https://flopmesh.com'), { pages: 5 });
+  const miners = candidatesFromRows(rows, { exclude: [address, signer.address], model, modelHash, maxEscrow: maxFlop });
+  say(`${miners.length} miner(s) with a signed offer and a published endpoint.`);
+  for (const m of miners.slice(0, 10)) say(`- \`${m.miner}\` ${m.endpoint} (escrow ${rawToFlop(m.minEscrow)} FLOP)`);
 } catch (err) {
   say(`offer discovery failed: ${err.message}`);
 }

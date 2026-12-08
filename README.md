@@ -10,7 +10,7 @@ checks the signed receipt, settles, and posts the review as a PR comment.
 ## How it works
 
 1. Reads the PR diff, skipping lock files, binaries and build output, and caps its size.
-2. Finds a miner: pinned `FLOP_MINERS` first, then miner-signed offers that a community feed ([FLOPMesh](https://flopmesh.com)) lists with endpoints (FLOP's own mailbox signs offers but lists no endpoints). Only signed offers are taken (`via: "offer"`), verified again by the SDK (`@flop-labs/sdk@0.15.0`), and the escrow never exceeds `max-flop`.
+2. Finds a miner: pinned `FLOP_MINERS` first, then miner-signed offers that a community feed ([FLOPMesh](https://flopmesh.com)) lists with endpoints (FLOP's own mailbox signs offers but lists no endpoints). Only signed offers are taken (`via: "offer"`), verified again by the SDK (`@flop-labs/sdk@0.16.0`), and the escrow never exceeds `max-flop`.
 3. Checks that the wallet holds the escrow plus `fee-reserve` (opening a channel can cost 2 FLOP or more since the 4 December runtime upgrade); otherwise it spends nothing and leaves a warning.
 4. Sends one chat turn (`qwen/qwen3-14b` by default), verifies the receipt, and settles.
 5. Writes or updates a single comment on the PR with the review and the session details (miner, channel, FLOP paid, settle tx).
