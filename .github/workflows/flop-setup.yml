@@ -14,6 +14,10 @@ on:
         description: Probe mailbox paths (debugging)
         type: boolean
         default: false
+      recover_channel:
+        description: Channel id to refund (a force-open the miner never acknowledged)
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -34,6 +38,12 @@ jobs:
             echo "::error::FLOP_KEYSTORE secret is missing. Add it in Settings -> Secrets and variables -> Actions."
             exit 1
           fi
+      - name: Recover channel
+        if: inputs.recover_channel != ''
+        timeout-minutes: 10
+        run: node scripts/recover-channel.mjs
+        env:
+          RECOVER_CHANNEL: ${{ inputs.recover_channel }}
       - name: Claim faucet
         if: github.event_name == 'schedule' || inputs.claim_faucet
         continue-on-error: true
