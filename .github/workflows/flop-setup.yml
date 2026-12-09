@@ -19,7 +19,7 @@ permissions:
 jobs:
   setup:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 35
     env:
       FLOP_KEYSTORE: ${{ secrets.FLOP_KEYSTORE }}
       FLOP_KEY_PASSWORD: ${{ secrets.FLOP_KEY_PASSWORD }}
@@ -37,30 +37,9 @@ jobs:
       - name: Claim faucet
         if: github.event_name == 'schedule' || inputs.claim_faucet
         continue-on-error: true
-        run: |
-          set -euo pipefail
-          work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-          if printf '%s' "$FLOP_KEYSTORE" | grep -qiE 'ed25519_seed_hex|^\s*(0x)?[0-9a-f]{64}\s*$'; then
-            printf '%s' "$FLOP_KEYSTORE" > "$work/id.json"
-            export FLOP_KEY_PASSWORD="$(openssl rand -hex 24)"
-            node scripts/did-to-keystore.mjs "$work/id.json" "$work/key.json"
-          else
-            printf '%s' "$FLOP_KEYSTORE" > "$work/key.json"
-          fi
-          npm i -g --no-audit --no-fund @flop-labs/cli@0.11.0 >/dev/null 2>&1
-          # The faucet answers 503 faucet_busy when its queue is full; nothing is paid then. Retry a few times.
-          for attempt in 1 2 3 4 5 6 7 8; do
-            if flop --network testnet --keystore "$work/key.json" --password-env FLOP_KEY_PASSWORD \
-                 faucet request --json > "$work/out.json" 2>&1; then
-              cat "$work/out.json"; exit 0
-            fi
-            cat "$work/out.json"
-            grep -q '"retryable": true' "$work/out.json" || exit 1
-            wait_s=$(grep -o '"retry_after_seconds": [0-9]*' "$work/out.json" | grep -o '[0-9]*$' || echo 30)
-            [ "${wait_s:-0}" -gt 300 ] && { echo "faucet asks to wait ${wait_s}s; try again later"; exit 1; }
-            echo "attempt $attempt: retrying in $((wait_s + 5))s"; sleep $((wait_s + 5))
-          done
-          exit 1
+        timeout-minutes: 25
+        # Queued ("async") agent claim, polled until it settles; a refused claim costs nothing.
+        run: node scripts/faucet-claim.mjs
       - name: Wallet and miners
         run: node scripts/setup.mjs
         env:
