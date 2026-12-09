@@ -43,3 +43,9 @@ test('the seed is found in every way people paste it', async () => {
   assert.equal(seedHexFrom('{"encoded":"x","encoding":{}}'), undefined);
   assert.throws(() => seedHexFrom('"ed25519_seed_hex": "abcd"'), /64 hex/);
 });
+
+test('hexId formats byte-array channel ids as 0x-hex', async () => {
+  const { hexId } = await import('../src/flop.mjs');
+  assert.equal(hexId(new Uint8Array([77, 130, 0, 255])), '0x4d8200ff');
+  assert.equal(hexId('0xab'), '0xab');
+});

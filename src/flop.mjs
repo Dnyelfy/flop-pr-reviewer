@@ -33,6 +33,12 @@ function checkSeed(value) {
   return hex.toLowerCase();
 }
 
+/** Channel ids come back as Uint8Array; show them as 0x-hex. */
+export function hexId(id) {
+  if (id instanceof Uint8Array) return '0x' + Buffer.from(id).toString('hex');
+  return String(id);
+}
+
 export async function loadSigner(keystoreJson, password) {
   await cryptoWaitReady();
   const seedHex = seedHexFrom(keystoreJson);
@@ -84,15 +90,15 @@ export async function reviewOnFlop({ rpc, signer, candidates, model, messages, m
         return {
           reply: result.reply,
           miner: result.miner,
-          channelId: String(result.channelId),
+          channelId: hexId(result.channelId),
           settleTx: result.settleTx,
           paidFlop: paid,
           finishReason: receipt?.finishReason,
         };
       } catch (err) {
         if (err instanceof DirectSessionError) {
-          const e = new Error(`session failed after opening channel ${err.channelId}: ${err.message}. Recover this channel before retrying.`);
-          e.channelId = err.channelId;
+          const e = new Error(`session failed after opening channel ${hexId(err.channelId)}: ${err.message}. Recover this channel before retrying.`);
+          e.channelId = hexId(err.channelId);
           e.diagnostics = err.diagnostics;
           throw e;
         }
