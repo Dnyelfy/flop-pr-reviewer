@@ -17,7 +17,7 @@ const hex = (u8) => '0x' + Buffer.from(u8).toString('hex');
 
 /** Status-token-like fields of an answer, without printing their values. */
 function tokenOf(body) {
-  for (const k of ['receipt', 'statusToken', 'status_token', 'token', 'ticket', 'claimToken', 'claim_token', 'bearer']) {
+  for (const k of ['statusToken', 'status_token', 'token', 'ticket', 'claimToken', 'claim_token', 'bearer']) {
     if (typeof body?.[k] === 'string' && body[k]) return body[k];
   }
   return undefined;
