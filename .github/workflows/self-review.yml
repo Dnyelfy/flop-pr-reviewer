@@ -21,5 +21,12 @@ jobs:
         with:
           flop-keystore: ${{ secrets.FLOP_KEYSTORE }}
           flop-key-password: ${{ secrets.FLOP_KEY_PASSWORD }}
-          miners: ${{ vars.FLOP_MINERS }}
+          # One-time starter session for a new wallet (approved by the owner):
+          # Lecca's Qwen3-8B miner serves 0.5-1 FLOP first sessions through a force-open.
+          miners: 5FZAzdnV1u9v2AjcW6VGgwXkAuCWMZCukz9K4Q5JJPtGbgHu https://flop.leccaventures.com
+          pinned-via: auto
+          model: qwen/qwen3-8b
+          max-flop: '0.9'
+          fee-reserve: '0.05'
+          max-tokens: '600'
           language: tr
