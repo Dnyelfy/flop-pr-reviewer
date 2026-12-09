@@ -9,6 +9,7 @@ inputs:
   model: { description: Model id from the testnet catalog, required: false, default: qwen/qwen3-14b }
   max-flop: { description: Escrow ceiling per review in FLOP (cooperative close pays the miner all of it), required: false, default: '5' }
   fee-reserve: { description: FLOP kept back for the channel open fee, required: false, default: '2.5' }
+  pinned-via: { description: 'How pinned miners are opened: offer (signed terms only) or auto (may force-open, e.g. a starter session)', required: false, default: offer }
   max-tokens: { description: Completion token limit (60 s turn deadline applies), required: false, default: '700' }
   max-diff-chars: { description: Diff characters sent to the model, required: false, default: '14000' }
   language: { description: Review language, tr or en, required: false, default: tr }
@@ -36,6 +37,7 @@ runs:
         FLOP_MODEL: ${{ inputs.model }}
         MAX_FLOP: ${{ inputs.max-flop }}
         FEE_RESERVE_FLOP: ${{ inputs.fee-reserve }}
+        PINNED_VIA: ${{ inputs.pinned-via }}
         MAX_TOKENS: ${{ inputs.max-tokens }}
         MAX_DIFF_CHARS: ${{ inputs.max-diff-chars }}
         REVIEW_LANGUAGE: ${{ inputs.language }}

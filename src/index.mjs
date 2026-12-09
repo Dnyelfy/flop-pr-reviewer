@@ -56,7 +56,11 @@ async function main() {
   log(`agent wallet ${encodeAddress(signer.publicKey, 42)}`);
 
   // 1. Miners you pinned. 2. A pick directory. 3. Offers with endpoints on a community feed.
-  const candidates = parseMiners(env('FLOP_MINERS')).map((m) => ({ source: 'pinned', ...m, via: 'offer', maxFlop, indexerUrl: mailbox }));
+  // Pinned miners take only signed offers unless pinned-via says otherwise ("auto" may force-open,
+  // which some miners use for a new wallet's first, starter session).
+  const pinnedVia = env('PINNED_VIA', 'offer');
+  if (!['offer', 'auto'].includes(pinnedVia)) throw new Error('pinned-via must be offer or auto');
+  const candidates = parseMiners(env('FLOP_MINERS')).map((m) => ({ source: 'pinned', ...m, via: pinnedVia, maxFlop, indexerUrl: mailbox }));
   if (!candidates.length && pickUrl !== 'off') {
     try {
       const p = await pickMiner(pickUrl, model, rawToFlop(maxFlop));
