@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { encodeAddress } from '@polkadot/util-crypto';
 import { buildMessages, cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
-import { loadSigner, reviewOnFlop } from '../src/flop.mjs';
+import { loadSigner, reviewOnFlop, sharedClient } from '../src/flop.mjs';
 import { recoverChannel } from '../src/recover.mjs';
 import { candidatesFromRows, fetchOfferRows, modelHashOf } from '../src/discover.mjs';
 
@@ -84,6 +84,7 @@ async function main() {
 
   summary(`## Daily FLOP spend (${model})\n\n| # | code | miner | paid FLOP |\n|---|---|---|---|`);
   let done = 0, failures = 0, paid = 0;
+  const rpcClient = sharedClient(rpc, signer, log);
   for (let i = 0; i < maxSessions && failures < maxFailures; i++) {
     const c = queue[i % queue.length];
     const diffText = c.text.split('\n').map((l) => '+' + l).join('\n');
@@ -97,7 +98,7 @@ async function main() {
     try { candidates = await candidatesFor(own, modelHash); } catch (err) { failures++; log(`offer directory: ${err.message}`); continue; }
     if (!candidates.length) { failures++; log(`no signed ${model} offer within ${rawToFlop(maxFlop)} FLOP`); continue; }
     try {
-      const out = await reviewOnFlop({ rpc, signer, candidates, model, messages, feeReserve, maxTokens: Number(env('MAX_TOKENS', '700')), log });
+      const out = await reviewOnFlop({ rpc, client: await rpcClient.get(), signer, candidates, model, messages, feeReserve, maxTokens: Number(env('MAX_TOKENS', '700')), log });
       done++; failures = 0; paid += Number(out.paidFlop ?? 0);
       log(`session ${done}: ${c.file}:${c.from}-${c.to} paid ${out.paidFlop ?? '?'} FLOP to ${out.miner}, channel ${out.channelId}`);
       summary(`| ${done} | \`${c.file}:${c.from}-${c.to}\` | \`${String(out.miner).slice(0, 10)}…\` | ${out.paidFlop ?? '?'} |`);
@@ -126,6 +127,7 @@ async function main() {
       await new Promise((r) => setTimeout(r, Math.min(300000, 30000 * 2 ** failures)));
     }
   }
+  await rpcClient.close();
   summary(`\n**${done} session(s), ${paid.toFixed(4)} FLOP paid to miners.**`);
   log(`${done} session(s), ${paid.toFixed(4)} FLOP paid`);
   for (const channelId of stuck) {

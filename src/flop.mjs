@@ -39,6 +39,27 @@ export function hexId(id) {
   return String(id);
 }
 
+/** One FLOP client, kept open; reconnected with backoff when the RPC drops or refuses. */
+export function sharedClient(rpc, signer, log = () => {}) {
+  let client;
+  return {
+    async get() {
+      if (client?.api?.isConnected) return client;
+      if (client) await client.disconnect().catch(() => {});
+      client = undefined;
+      for (let i = 0; ; i++) {
+        try { client = await FlopClient.createWithKeypair(rpc, signer); return client; } catch (err) {
+          if (i >= 5) throw err;
+          const wait = Math.min(240000, 15000 * 2 ** i);
+          log(`RPC unreachable (${err.message.slice(0, 80)}); retrying in ${wait / 1000}s`);
+          await new Promise((r) => setTimeout(r, wait));
+        }
+      }
+    },
+    async close() { if (client) await client.disconnect().catch(() => {}); },
+  };
+}
+
 export async function loadSigner(keystoreJson, password) {
   await cryptoWaitReady();
   const seedHex = seedHexFrom(keystoreJson);
@@ -68,8 +89,8 @@ export async function freeBalance(api, address) {
  * cannot be funded. A failure after a channel exists is NOT retried on another miner: its
  * escrow must be recovered first, and the channel ID is reported for that.
  */
-export async function reviewOnFlop({ rpc, signer, candidates, model, messages, maxTokens, feeReserve, log }) {
-  const client = await FlopClient.createWithKeypair(rpc, signer);
+export async function reviewOnFlop({ rpc, signer, candidates, model, messages, maxTokens, feeReserve, log, client: shared }) {
+  const client = shared ?? await FlopClient.createWithKeypair(rpc, signer);
   const errors = [];
   try {
     const balance = await freeBalance(client.api, signer.address);
@@ -108,7 +129,7 @@ export async function reviewOnFlop({ rpc, signer, candidates, model, messages, m
       }
     }
   } finally {
-    await client.disconnect().catch(() => {});
+    if (!shared) await client.disconnect().catch(() => {});
   }
   const e = new Error(`no miner accepted the session:\n${errors.join('\n')}`);
   e.unfunded = errors.length > 0 && errors.every((x) => x.includes('for fees, wallet has'));
