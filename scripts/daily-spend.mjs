@@ -47,9 +47,25 @@ export function chunks(files, size, day) {
   return [...out.slice(k), ...out.slice(0, k)];
 }
 
+/** True once a channel is gone or closed on chain, i.e. its escrow is no longer held. */
+async function channelReleased(id) {
+  const { ApiPromise, WsProvider } = await import('@polkadot/api');
+  const api = await ApiPromise.create({ provider: new WsProvider(rpc), noInitWarn: true });
+  try {
+    const v = await api.query.computeChannel.channels(id);
+    if (v.isEmpty || v.isNone) return true;
+    const state = (v.unwrap ? v.unwrap() : v).toJSON().state ?? {};
+    return 'closed' in state || 'Closed' in state;
+  } finally {
+    await api.disconnect().catch(() => {});
+  }
+}
+
+const skip = new Set();
+
 async function candidatesFor(own, modelHash) {
   const rows = await fetchOfferRows(meshUrl, { pages: 5 });
-  return candidatesFromRows(rows, { exclude: own, model, modelHash, maxEscrow: maxFlop })
+  return candidatesFromRows(rows, { exclude: [...own, ...skip], model, modelHash, maxEscrow: maxFlop })
     .slice(0, 6)
     .map((m) => ({ source: 'directory', miner: m.miner, endpoint: m.endpoint, via: 'offer', maxFlop: m.minEscrow, indexerUrl: meshUrl }));
 }
@@ -85,6 +101,13 @@ async function main() {
       if (first) log(`  ${first.slice(0, 200)}`);
     } catch (err) {
       if (err.unfunded) { log('wallet balance is below the cheapest offer plus fees; done for today'); break; }
+      if (err.channelId && await channelReleased(err.channelId).catch(() => false)) {
+        // The SDK already refunded it (e.g. the miner timed out): skip this miner and go on.
+        failures++;
+        if (err.miner) skip.add(err.miner);
+        log(`session failed but channel ${err.channelId} is closed and refunded; skipping miner ${err.miner ?? '?'}`);
+        continue;
+      }
       if (err.channelId) {
         summary(`\n**Stopped:** a session failed after opening channel \`${err.channelId}\`. Recover it with FLOP setup → recover_channel.`);
         throw err;

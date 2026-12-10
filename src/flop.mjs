@@ -99,6 +99,7 @@ export async function reviewOnFlop({ rpc, signer, candidates, model, messages, m
         if (err instanceof DirectSessionError) {
           const e = new Error(`session failed after opening channel ${hexId(err.channelId)}: ${err.message}. Recover this channel before retrying.`);
           e.channelId = hexId(err.channelId);
+          e.miner = c.miner;
           e.diagnostics = err.diagnostics;
           throw e;
         }
