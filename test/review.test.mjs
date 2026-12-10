@@ -91,3 +91,14 @@ test('discovery keeps the cheapest offer per miner and skips own address', () =>
   assert.deepEqual(c.map((m) => [m.miner, m.endpoint, m.minEscrow]), [['5B', 'https://b.example', 1n], ['5A', 'https://a.example', 3n]]);
   assert.equal(endpointOf({ offer: { endpoint: 'https://signed.example' } }), undefined);
 });
+
+test('daily-spend chunks rotate by day and cover every line', async () => {
+  const { chunks } = await import('../scripts/daily-spend.mjs');
+  const files = ['src/review.mjs', 'src/github.mjs'];
+  const a = chunks(files, 1500, 0), b = chunks(files, 1500, 1);
+  assert.ok(a.length > 2);
+  assert.equal(b[0].text, a[1].text);
+  assert.ok(a.every((c) => c.text.length <= 1500 + 200));
+  const firstFile = a.filter((c) => c.file === 'src/review.mjs');
+  assert.equal(firstFile[0].from, 1);
+});

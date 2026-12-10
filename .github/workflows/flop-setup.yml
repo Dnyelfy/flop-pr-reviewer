@@ -14,16 +14,23 @@ on:
         description: Probe mailbox paths (debugging)
         type: boolean
         default: false
+      spend:
+        description: Spend the balance on paid code reviews (signed offers only)
+        type: boolean
+        default: true
       recover_channel:
         description: Channel id to refund (a force-open the miner never acknowledged)
         type: string
         default: ''
 permissions:
   contents: read
+concurrency:
+  group: flop-wallet
+  cancel-in-progress: false
 jobs:
   setup:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 120
     env:
       FLOP_KEYSTORE: ${{ secrets.FLOP_KEYSTORE }}
       FLOP_KEY_PASSWORD: ${{ secrets.FLOP_KEY_PASSWORD }}
@@ -50,7 +57,13 @@ jobs:
         timeout-minutes: 25
         # Queued ("async") agent claim, polled until it settles; a refused claim costs nothing.
         run: node scripts/faucet-claim.mjs
+      - name: Spend on reviews
+        if: github.event_name == 'schedule' || inputs.spend
+        timeout-minutes: 80
+        # Spends whatever the faucet gave: one paid review per signed offer until the balance runs out.
+        run: node scripts/daily-spend.mjs
       - name: Wallet and miners
+        if: always()
         run: node scripts/setup.mjs
         env:
           PROBE: ${{ inputs.probe }}
