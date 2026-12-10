@@ -30,7 +30,7 @@ concurrency:
 jobs:
   setup:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 170
     env:
       FLOP_KEYSTORE: ${{ secrets.FLOP_KEYSTORE }}
       FLOP_KEY_PASSWORD: ${{ secrets.FLOP_KEY_PASSWORD }}
@@ -47,7 +47,7 @@ jobs:
           fi
       - name: Recover channel
         if: inputs.recover_channel != ''
-        timeout-minutes: 10
+        timeout-minutes: 40
         run: node scripts/recover-channel.mjs
         env:
           RECOVER_CHANNEL: ${{ inputs.recover_channel }}
@@ -59,7 +59,7 @@ jobs:
         run: node scripts/faucet-claim.mjs
       - name: Spend on reviews
         if: github.event_name == 'schedule' || inputs.spend
-        timeout-minutes: 80
+        timeout-minutes: 130
         # Spends whatever the faucet gave: one paid review per signed offer until the balance runs out.
         run: node scripts/daily-spend.mjs
       - name: Wallet and miners

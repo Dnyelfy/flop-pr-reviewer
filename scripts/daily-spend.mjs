@@ -10,6 +10,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { encodeAddress } from '@polkadot/util-crypto';
 import { buildMessages, cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
 import { loadSigner, reviewOnFlop } from '../src/flop.mjs';
+import { recoverChannel } from '../src/recover.mjs';
 import { candidatesFromRows, fetchOfferRows, modelHashOf } from '../src/discover.mjs';
 
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -61,7 +62,10 @@ async function channelReleased(id) {
   }
 }
 
-const skip = new Set();
+// Miners seen to stall sessions; more can be added with SKIP_MINERS (space or comma separated).
+const skip = new Set(['5HEW99y1m95amEterVyTEDrjNYcBoujek8zAy4j42aHjAuPr',
+  ...env('SKIP_MINERS', '').split(/[\s,]+/).filter(Boolean)]);
+const stuck = [];
 
 async function candidatesFor(own, modelHash) {
   const rows = await fetchOfferRows(meshUrl, { pages: 5 });
@@ -109,8 +113,12 @@ async function main() {
         continue;
       }
       if (err.channelId) {
-        summary(`\n**Stopped:** a session failed after opening channel \`${err.channelId}\`. Recover it with FLOP setup → recover_channel.`);
-        throw err;
+        // Escrow is still held; the balance check keeps later sessions within what is left.
+        failures++;
+        if (err.miner) skip.add(err.miner);
+        stuck.push(err.channelId);
+        log(`session failed and channel ${err.channelId} still holds escrow; will refund it at the end; skipping miner ${err.miner ?? '?'}`);
+        continue;
       }
       failures++;
       log(`no session: ${err.message.split('\n').slice(0, 3).join(' | ')}`);
@@ -118,6 +126,12 @@ async function main() {
   }
   summary(`\n**${done} session(s), ${paid.toFixed(4)} FLOP paid to miners.**`);
   log(`${done} session(s), ${paid.toFixed(4)} FLOP paid`);
+  for (const channelId of stuck) {
+    const msg = await recoverChannel({ rpc, signer, channelId, maxWaitMs: Number(env('RECOVER_WAIT_MINUTES', '35')) * 60000, log })
+      .catch((err) => `channel ${channelId}: recovery failed: ${err.message}`);
+    log(msg);
+    summary(`- ${msg}`);
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

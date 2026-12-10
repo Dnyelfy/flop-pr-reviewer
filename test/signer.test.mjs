@@ -49,3 +49,15 @@ test('hexId formats byte-array channel ids as 0x-hex', async () => {
   assert.equal(hexId(new Uint8Array([77, 130, 0, 255])), '0x4d8200ff');
   assert.equal(hexId('0xab'), '0xab');
 });
+
+test('recover nextStep picks expire, timeout or wait', async () => {
+  const { nextStep } = await import('../src/recover.mjs');
+  assert.equal(nextStep(null, 10n).action, 'gone');
+  assert.equal(nextStep({ state: { closed: null } }, 10n).action, 'closed');
+  assert.equal(nextStep({ state: { pendingAck: { ackDeadline: 100 } } }, 101n).action, 'expire');
+  assert.deepEqual(nextStep({ state: { pendingAck: { ackDeadline: 100 } } }, 100n), { action: 'wait', until: 100n });
+  const open = { state: { open: null }, openedAt: 1000, sla: { maxDuration: 1200 } };
+  assert.equal(nextStep(open, 2201n).action, 'timeout');
+  assert.deepEqual(nextStep(open, 2000n), { action: 'wait', until: 2200n });
+  assert.equal(nextStep({ state: { settling: {} } }, 1n).action, 'leave');
+});
