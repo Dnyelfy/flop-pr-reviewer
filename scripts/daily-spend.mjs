@@ -22,7 +22,7 @@ const language = env('REVIEW_LANGUAGE', 'tr');
 const maxFlop = flopToRaw(env('MAX_FLOP', '1.5'));
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '0.05'));
 const maxSessions = Number(env('MAX_SESSIONS', '20'));
-const maxFailures = Number(env('MAX_FAILURES', '3'));
+const maxFailures = Number(env('MAX_FAILURES', '5'));
 const chunkChars = Number(env('CHUNK_CHARS', '4000'));
 const meshUrl = env('FLOP_DIRECTORY_URL', 'https://flopmesh.com');
 const rpc = env('FLOP_RPC', 'wss://testnet.flop.network');
@@ -122,6 +122,8 @@ async function main() {
       }
       failures++;
       log(`no session: ${err.message.split('\n').slice(0, 3).join(' | ')}`);
+      // Network hiccups (RPC, directory) usually pass: back off before the next try.
+      await new Promise((r) => setTimeout(r, Math.min(300000, 30000 * 2 ** failures)));
     }
   }
   summary(`\n**${done} session(s), ${paid.toFixed(4)} FLOP paid to miners.**`);
