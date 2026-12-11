@@ -73,11 +73,22 @@ const stuck = [];
 const causeOf = (err) => { const m = []; for (let c = err.cause, n = 0; c && n < 3; c = c.cause, n++) m.push(String(c.message ?? c).slice(0, 160)); return m.length ? ` [cause: ${m.join(' <- ')}]` : ''; };
 const why = (err) => String(err.message).replace(/^session failed after opening channel \S+: /, '').replace(/\. Recover this channel before retrying\.$/, '').split('\n').slice(0, 2).join(' | ').slice(0, 300) + causeOf(err);
 
+/** The official mailbox when it answers, else the directory itself (the mailbox often returns 503 under load). */
+async function offerSource() {
+  try {
+    const res = await fetch(`${mailboxUrl.replace(/\/$/, '')}/api/session-offers?limit=1`, { signal: AbortSignal.timeout(10_000) });
+    if (res.ok) return mailboxUrl;
+    log(`mailbox HTTP ${res.status}; using ${meshUrl} for offers`);
+  } catch (err) { log(`mailbox unreachable (${err.message}); using ${meshUrl} for offers`); }
+  return meshUrl;
+}
+
 async function candidatesFor(own, modelHash) {
   const rows = await fetchOfferRows(meshUrl, { pages: 5 });
+  const indexerUrl = await offerSource();
   return candidatesFromRows(rows, { exclude: [...own, ...skip], model, modelHash, maxEscrow: maxFlop })
     .slice(0, 8)
-    .map((m) => ({ source: 'directory', miner: m.miner, endpoint: m.endpoint, via: 'offer', maxFlop: m.minEscrow, indexerUrl: mailboxUrl }));
+    .map((m) => ({ source: 'directory', miner: m.miner, endpoint: m.endpoint, via: 'offer', maxFlop: m.minEscrow, indexerUrl }));
 }
 
 /** The model hash from the gateway catalog, or else from the directory's own offers. */
