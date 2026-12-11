@@ -52,6 +52,7 @@ jobs:
           fi
       - name: Recover channel
         if: inputs.recover_channel != ''
+        continue-on-error: true
         timeout-minutes: 40
         run: node scripts/recover-channel.mjs
         env:
@@ -62,6 +63,8 @@ jobs:
         timeout-minutes: 25
         # Queued ("async") agent claim, polled until it settles; a refused claim costs nothing.
         run: node scripts/faucet-claim.mjs
+        env:
+          FAUCET_WAIT_MINUTES: '6'
       - name: Spend on reviews
         id: spend
         if: github.event_name == 'schedule' || inputs.spend
@@ -77,11 +80,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CHAIN: ${{ inputs.chain || 0 }}
           SESSIONS: ${{ steps.spend.outputs.sessions }}
+          STUCK: ${{ steps.spend.outputs.stuck }}
         run: |
           NEXT=$(( ${CHAIN:-0} + 1 ))
           if [ "$SESSIONS" = "0" ]; then sleep 900; fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/flop-setup.yml/dispatches" \
-            -f ref="$GITHUB_REF_NAME" -f 'inputs[claim_faucet]=true' -f 'inputs[spend]=true' -f "inputs[chain]=$NEXT"
+            -f ref="$GITHUB_REF_NAME" -f 'inputs[claim_faucet]=false' -f 'inputs[spend]=true' -f "inputs[chain]=$NEXT" \
+            -f "inputs[recover_channel]=$STUCK"
           echo "started run $NEXT of the chain"
       - name: Wallet and miners
         if: always()

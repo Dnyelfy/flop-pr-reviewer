@@ -19,7 +19,7 @@ const summary = (s) => { if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(pro
 
 const model = env('FLOP_MODEL', 'qwen/qwen3-14b');
 const language = env('REVIEW_LANGUAGE', 'tr');
-const maxFlop = flopToRaw(env('MAX_FLOP', '1.5'));
+const maxFlop = flopToRaw(env('MAX_FLOP', '3'));
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '0.05'));
 const maxSessions = Number(env('MAX_SESSIONS', '20'));
 const maxFailures = Number(env('MAX_FAILURES', '5'));
@@ -69,6 +69,8 @@ async function channelReleased(id) {
 const skip = new Set(['5HEW99y1m95amEterVyTEDrjNYcBoujek8zAy4j42aHjAuPr',
   ...env('SKIP_MINERS', '').split(/[\s,]+/).filter(Boolean)]);
 const stuck = [];
+/** The miner-side reason inside a session error, on one line. */
+const why = (err) => String(err.message).replace(/^session failed after opening channel \S+: /, '').replace(/\. Recover this channel before retrying\.$/, '').split('\n').slice(0, 2).join(' | ').slice(0, 300);
 
 async function candidatesFor(own, modelHash) {
   const rows = await fetchOfferRows(meshUrl, { pages: 5 });
@@ -122,7 +124,7 @@ async function main() {
         // The SDK already refunded it (e.g. the miner timed out): skip this miner and go on.
         failures++;
         if (err.miner) skip.add(err.miner);
-        log(`session failed but channel ${err.channelId} is closed and refunded; skipping miner ${err.miner ?? '?'}`);
+        log(`session failed but channel ${err.channelId} is closed and refunded; skipping miner ${err.miner ?? '?'}: ${why(err)}`);
         continue;
       }
       if (err.channelId) {
@@ -130,7 +132,7 @@ async function main() {
         failures++;
         if (err.miner) skip.add(err.miner);
         stuck.push(err.channelId);
-        log(`session failed and channel ${err.channelId} still holds escrow; will refund it at the end; skipping miner ${err.miner ?? '?'}`);
+        log(`session failed and channel ${err.channelId} still holds escrow; will refund it at the end; skipping miner ${err.miner ?? '?'}: ${why(err)}`);
         continue;
       }
       failures++;
@@ -150,12 +152,16 @@ async function main() {
   await rpcClient.close();
   summary(`\n**${done} session(s), ${paid.toFixed(4)} FLOP paid to miners.**`);
   log(`${done} session(s), ${paid.toFixed(4)} FLOP paid`);
+  const left = [];
   for (const channelId of stuck) {
-    const msg = await recoverChannel({ rpc, signer, channelId, maxWaitMs: Number(env('RECOVER_WAIT_MINUTES', '35')) * 60000, log })
+    const msg = await recoverChannel({ rpc, signer, channelId, maxWaitMs: Number(env('RECOVER_WAIT_MINUTES', '20')) * 60000, log })
       .catch((err) => `channel ${channelId}: recovery failed: ${err.message}`);
     log(msg);
     summary(`- ${msg}`);
+    if (/can be refunded after|recovery failed/.test(msg)) left.push(channelId);
   }
+  // The next run of the chain refunds what is still locked.
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `stuck=${left.join(' ')}\n`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
