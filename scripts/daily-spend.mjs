@@ -70,7 +70,8 @@ const skip = new Set(['5HEW99y1m95amEterVyTEDrjNYcBoujek8zAy4j42aHjAuPr',
   ...env('SKIP_MINERS', '').split(/[\s,]+/).filter(Boolean)]);
 const stuck = [];
 /** The miner-side reason inside a session error, on one line. */
-const why = (err) => String(err.message).replace(/^session failed after opening channel \S+: /, '').replace(/\. Recover this channel before retrying\.$/, '').split('\n').slice(0, 2).join(' | ').slice(0, 300);
+const causeOf = (err) => { const m = []; for (let c = err.cause, n = 0; c && n < 3; c = c.cause, n++) m.push(String(c.message ?? c).slice(0, 160)); return m.length ? ` [cause: ${m.join(' <- ')}]` : ''; };
+const why = (err) => String(err.message).replace(/^session failed after opening channel \S+: /, '').replace(/\. Recover this channel before retrying\.$/, '').split('\n').slice(0, 2).join(' | ').slice(0, 300) + causeOf(err);
 
 async function candidatesFor(own, modelHash) {
   const rows = await fetchOfferRows(meshUrl, { pages: 5 });

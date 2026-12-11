@@ -122,6 +122,7 @@ export async function reviewOnFlop({ rpc, signer, candidates, model, messages, m
           e.channelId = hexId(err.channelId);
           e.miner = c.miner;
           e.diagnostics = err.diagnostics;
+          e.cause = err.cause;
           throw e;
         }
         errors.push(`${c.source} ${c.miner}: ${err.message}`);
