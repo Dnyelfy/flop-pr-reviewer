@@ -26,6 +26,9 @@ const maxFailures = Number(env('MAX_FAILURES', '5'));
 const chunkChars = Number(env('CHUNK_CHARS', '4000'));
 const meshUrl = env('FLOP_DIRECTORY_URL', 'https://flopmesh.com');
 const rpc = env('FLOP_RPC', 'wss://testnet.flop.network');
+// Endpoints come from the directory; the session checks offers against the official mailbox,
+// which drops used offer nonces sooner than the directory's cache.
+const mailboxUrl = env('FLOP_INDEXER_URL', 'https://mailbox.testnet.flop.network');
 
 /** The repository's own reviewable files, cut into chunks; the start rotates by day. */
 export function chunks(files, size, day) {
@@ -70,8 +73,17 @@ const stuck = [];
 async function candidatesFor(own, modelHash) {
   const rows = await fetchOfferRows(meshUrl, { pages: 5 });
   return candidatesFromRows(rows, { exclude: [...own, ...skip], model, modelHash, maxEscrow: maxFlop })
-    .slice(0, 6)
-    .map((m) => ({ source: 'directory', miner: m.miner, endpoint: m.endpoint, via: 'offer', maxFlop: m.minEscrow, indexerUrl: meshUrl }));
+    .slice(0, 8)
+    .map((m) => ({ source: 'directory', miner: m.miner, endpoint: m.endpoint, via: 'offer', maxFlop: m.minEscrow, indexerUrl: mailboxUrl }));
+}
+
+/** The model hash from the gateway catalog, or else from the directory's own offers. */
+export async function resolveModelHash(gatewayUrl, directoryRows) {
+  try { return await modelHashOf(gatewayUrl, model); } catch (err) {
+    const hashes = new Set(directoryRows.filter((r) => r.model_slug === model && r.offer?.modelHash).map((r) => r.offer.modelHash));
+    if (hashes.size === 1) { log(`catalog: ${err.message}; using the hash from directory offers`); return [...hashes][0]; }
+    throw err;
+  }
 }
 
 async function main() {
@@ -80,7 +92,7 @@ async function main() {
   const files = execFileSync('git', ['ls-files', 'src', 'scripts', 'test', 'action.yml', '.github/workflows'], { encoding: 'utf8' })
     .split('\n').filter((f) => /\.(mjs|js|yml)$/.test(f));
   const queue = chunks(files, chunkChars, Math.floor(Date.now() / 86400000));
-  const modelHash = await modelHashOf(env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network/v1'), model);
+  const modelHash = await resolveModelHash(env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network/v1'), await fetchOfferRows(meshUrl, { pages: 5 }));
 
   summary(`## Daily FLOP spend (${model})\n\n| # | code | miner | paid FLOP |\n|---|---|---|---|`);
   let done = 0, failures = 0, paid = 0;
@@ -126,6 +138,14 @@ async function main() {
       // Network hiccups (RPC, directory) usually pass: back off before the next try.
       await new Promise((r) => setTimeout(r, Math.min(300000, 30000 * 2 ** failures)));
     }
+  }
+  if (process.env.GITHUB_OUTPUT) {
+    try {
+      const { freeBalance } = await import('../src/flop.mjs');
+      const left = rawToFlop(await freeBalance((await rpcClient.get()).api, signer.address));
+      appendFileSync(process.env.GITHUB_OUTPUT, `remaining=${left}\nsessions=${done}\n`);
+      log(`remaining balance ${left} FLOP`);
+    } catch (err) { log(`could not read the balance: ${err.message}`); }
   }
   await rpcClient.close();
   summary(`\n**${done} session(s), ${paid.toFixed(4)} FLOP paid to miners.**`);

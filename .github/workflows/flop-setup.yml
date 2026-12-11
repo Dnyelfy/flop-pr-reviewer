@@ -3,7 +3,7 @@
 name: FLOP setup
 on:
   schedule:
-    - cron: '17 */2 * * *'   # every 2 hours: retry the faucet while its queue is full (a refused claim costs nothing)
+    - cron: '17 * * * *'   # hourly (GitHub often skips or delays these): retry the faucet while its queue is full (a refused claim costs nothing)
   workflow_dispatch:
     inputs:
       claim_faucet:
@@ -18,12 +18,17 @@ on:
         description: Spend the balance on paid code reviews (signed offers only)
         type: boolean
         default: true
+      chain:
+        description: How many runs in a row have continued spending (set by the workflow)
+        type: number
+        default: 0
       recover_channel:
         description: Channel id to refund (a force-open the miner never acknowledged)
         type: string
         default: ''
 permissions:
   contents: read
+  actions: write   # lets a run start the next one while FLOP is left to spend
 concurrency:
   group: flop-wallet
   cancel-in-progress: false
@@ -58,10 +63,26 @@ jobs:
         # Queued ("async") agent claim, polled until it settles; a refused claim costs nothing.
         run: node scripts/faucet-claim.mjs
       - name: Spend on reviews
+        id: spend
         if: github.event_name == 'schedule' || inputs.spend
         timeout-minutes: 130
         # Spends whatever the faucet gave: one paid review per signed offer until the balance runs out.
         run: node scripts/daily-spend.mjs
+      - name: Continue while FLOP is left
+        # GitHub runs scheduled jobs late or not at all on quiet repos, so a run that leaves FLOP
+        # unspent starts the next one itself (at most 8 in a row; after a run that spent nothing,
+        # it waits 15 minutes for fresh offers first).
+        if: always() && steps.spend.outputs.remaining != '' && fromJSON(steps.spend.outputs.remaining) >= 1.2 && (inputs.chain || 0) < 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHAIN: ${{ inputs.chain || 0 }}
+          SESSIONS: ${{ steps.spend.outputs.sessions }}
+        run: |
+          NEXT=$(( ${CHAIN:-0} + 1 ))
+          if [ "$SESSIONS" = "0" ]; then sleep 900; fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/flop-setup.yml/dispatches" \
+            -f ref="$GITHUB_REF_NAME" -f 'inputs[claim_faucet]=true' -f 'inputs[spend]=true' -f "inputs[chain]=$NEXT"
+          echo "started run $NEXT of the chain"
       - name: Wallet and miners
         if: always()
         run: node scripts/setup.mjs
