@@ -19,7 +19,7 @@ const summary = (s) => { if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(pro
 
 const model = env('FLOP_MODEL', 'qwen/qwen3-14b');
 const language = env('REVIEW_LANGUAGE', 'tr');
-const maxFlop = flopToRaw(env('MAX_FLOP', '3'));
+const maxFlop = flopToRaw(env('MAX_FLOP', '5'));
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '0.05'));
 const maxSessions = Number(env('MAX_SESSIONS', '20'));
 const maxFailures = Number(env('MAX_FAILURES', '5'));
@@ -86,7 +86,10 @@ async function offerSource() {
 async function candidatesFor(own, modelHash) {
   const rows = await fetchOfferRows(meshUrl, { pages: 5 });
   const indexerUrl = await offerSource();
+  // Largest offers first: a settled session pays about 85% of its escrow, and the faucet's refill grows
+  // with what was spent, so fewer, larger sessions spend the day's FLOP sooner on a busy network.
   return candidatesFromRows(rows, { exclude: [...own, ...skip], model, modelHash, maxEscrow: maxFlop })
+    .reverse()
     .slice(0, 8)
     .map((m) => ({ source: 'directory', miner: m.miner, endpoint: m.endpoint, via: 'offer', maxFlop: m.minEscrow, indexerUrl }));
 }
