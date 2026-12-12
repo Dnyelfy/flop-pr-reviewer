@@ -35,7 +35,7 @@ concurrency:
 jobs:
   setup:
     runs-on: ubuntu-latest
-    timeout-minutes: 170
+    timeout-minutes: 300
     env:
       FLOP_KEYSTORE: ${{ secrets.FLOP_KEYSTORE }}
       FLOP_KEY_PASSWORD: ${{ secrets.FLOP_KEY_PASSWORD }}
@@ -71,21 +71,31 @@ jobs:
         timeout-minutes: 130
         # Spends whatever the faucet gave: one paid review per signed offer until the balance runs out.
         run: node scripts/daily-spend.mjs
-      - name: Continue while FLOP is left
-        # GitHub runs scheduled jobs late or not at all on quiet repos, so a run that leaves FLOP
-        # unspent starts the next one itself (at most 8 in a row; after a run that spent nothing,
-        # it waits 15 minutes for fresh offers first).
-        if: always() && steps.spend.outputs.remaining != '' && fromJSON(steps.spend.outputs.remaining) >= 1.2 && (inputs.chain || 0) < 8
+      - name: Start the next run
+        # GitHub runs this repo's schedule late or not at all, so each run starts the next one itself:
+        # right away while FLOP is left and sessions go through, after 15 minutes when FLOP is left but
+        # nothing went through, and after 50 minutes when the wallet is spent (the next run then asks
+        # the faucet again). Turn it off by disabling this workflow in the Actions tab.
+        if: always() && steps.spend.outcome != 'skipped' && steps.spend.outcome != 'cancelled'
         env:
           GH_TOKEN: ${{ github.token }}
           CHAIN: ${{ inputs.chain || 0 }}
           SESSIONS: ${{ steps.spend.outputs.sessions }}
+          REMAINING: ${{ steps.spend.outputs.remaining }}
           STUCK: ${{ steps.spend.outputs.stuck }}
         run: |
           NEXT=$(( ${CHAIN:-0} + 1 ))
-          if [ "$SESSIONS" = "0" ]; then sleep 900; fi
+          if [ -n "$REMAINING" ] && awk "BEGIN{exit !($REMAINING < 1.2)}"; then WAIT=3000
+          elif [ "$SESSIONS" = "0" ]; then WAIT=900
+          else WAIT=0; fi
+          echo "remaining=${REMAINING:-?} sessions=${SESSIONS:-?}; next run in $WAIT s"
+          sleep $WAIT
+          # One chain only: skip if another run (e.g. a scheduled one) is already waiting or running.
+          OTHERS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/flop-setup.yml/runs?per_page=20" \
+            --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and (.status == \"queued\" or .status == \"in_progress\" or .status == \"waiting\" or .status == \"pending\"))] | length")
+          if [ "$OTHERS" != "0" ]; then echo "another run is already going; not starting one"; exit 0; fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/flop-setup.yml/dispatches" \
-            -f ref="$GITHUB_REF_NAME" -f 'inputs[claim_faucet]=false' -f 'inputs[spend]=true' -f "inputs[chain]=$NEXT" \
+            -f ref="$GITHUB_REF_NAME" -f 'inputs[claim_faucet]=true' -f 'inputs[spend]=true' -f "inputs[chain]=$NEXT" \
             -f "inputs[recover_channel]=$STUCK"
           echo "started run $NEXT of the chain"
       - name: Wallet and miners

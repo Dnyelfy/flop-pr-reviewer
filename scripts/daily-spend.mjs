@@ -111,7 +111,10 @@ async function main() {
   summary(`## Daily FLOP spend (${model})\n\n| # | code | miner | paid FLOP |\n|---|---|---|---|`);
   let done = 0, failures = 0, paid = 0;
   const rpcClient = sharedClient(rpc, signer, log);
+  // Stop starting sessions well before the step timeout, so the outputs below are written and the chain goes on.
+  const stopAt = Date.now() + Number(env('SPEND_BUDGET_MINUTES', '95')) * 60000;
   for (let i = 0; i < maxSessions && failures < maxFailures; i++) {
+    if (Date.now() > stopAt) { log('time budget used; leaving the rest to the next run'); break; }
     const c = queue[i % queue.length];
     const diffText = c.text.split('\n').map((l) => '+' + l).join('\n');
     const messages = buildMessages({
