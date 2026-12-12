@@ -20,7 +20,10 @@ const summary = (s) => { if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(pro
 const model = env('FLOP_MODEL', 'qwen/qwen3-14b');
 const language = env('REVIEW_LANGUAGE', 'tr');
 const maxFlop = flopToRaw(env('MAX_FLOP', '5'));
-const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '0.05'));
+const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '0.6'));
+// Testnet fees spike under load (the runtime caps the multiplier at 100x); the SDK refuses to open above 50x
+// by default, which stalled spending for hours. Fees are test FLOP, so accept up to the runtime cap.
+const maxFeeMultiplier = Number(env('MAX_FEE_MULTIPLIER', '100'));
 const maxSessions = Number(env('MAX_SESSIONS', '20'));
 const maxFailures = Number(env('MAX_FAILURES', '5'));
 const chunkChars = Number(env('CHUNK_CHARS', '4000'));
@@ -130,7 +133,7 @@ async function main() {
     try { candidates = await candidatesFor(own, modelHash); } catch (err) { failures++; log(`offer directory: ${err.message}`); continue; }
     if (!candidates.length) { failures++; log(`no signed ${model} offer within ${rawToFlop(maxFlop)} FLOP`); continue; }
     try {
-      const out = await reviewOnFlop({ rpc, client: await rpcClient.get(), signer, candidates, model, messages, feeReserve, maxTokens: Number(env('MAX_TOKENS', '700')), log });
+      const out = await reviewOnFlop({ maxFeeMultiplier, rpc, client: await rpcClient.get(), signer, candidates, model, messages, feeReserve, maxTokens: Number(env('MAX_TOKENS', '700')), log });
       done++; failures = 0; paid += Number(out.paidFlop ?? 0);
       log(`session ${done}: ${c.file}:${c.from}-${c.to} paid ${out.paidFlop ?? '?'} FLOP to ${out.miner}, channel ${out.channelId}`);
       summary(`| ${done} | \`${c.file}:${c.from}-${c.to}\` | \`${String(out.miner).slice(0, 10)}…\` | ${out.paidFlop ?? '?'} |`);

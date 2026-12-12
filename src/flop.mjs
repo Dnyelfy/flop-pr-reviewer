@@ -89,7 +89,7 @@ export async function freeBalance(api, address) {
  * cannot be funded. A failure after a channel exists is NOT retried on another miner: its
  * escrow must be recovered first, and the channel ID is reported for that.
  */
-export async function reviewOnFlop({ rpc, signer, candidates, model, messages, maxTokens, feeReserve, log, client: shared }) {
+export async function reviewOnFlop({ maxFeeMultiplier, rpc, signer, candidates, model, messages, maxTokens, feeReserve, log, client: shared }) {
   const client = shared ?? await FlopClient.createWithKeypair(rpc, signer);
   const errors = [];
   try {
@@ -104,6 +104,7 @@ export async function reviewOnFlop({ rpc, signer, candidates, model, messages, m
       try {
         const result = await runDirectSession({
           api: client.api, signer, miner: c.miner, model, messages, maxFlop: c.maxFlop, maxTokens,
+          ...(maxFeeMultiplier ? { maxFeeMultiplierRaw: BigInt(Math.round(maxFeeMultiplier * 1000)) * 10n ** 15n } : {}),
           via: c.via, endpoint: c.endpoint, indexerUrl: c.indexerUrl,
         });
         const receipt = result.receipts?.[0];
