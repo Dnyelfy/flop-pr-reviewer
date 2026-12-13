@@ -22,8 +22,10 @@ const language = env('REVIEW_LANGUAGE', 'tr');
 const maxFlop = flopToRaw(env('MAX_FLOP', '5'));
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '0.6'));
 // Testnet fees spike under load (the runtime caps the multiplier at 100x). At 100x, failed opens and refunds
-// burned more FLOP in fees than reached miners, and fees earn no vouchers, so wait out spikes above 40x.
-const maxFeeMultiplier = Number(env('MAX_FEE_MULTIPLIER', '40'));
+// burned more FLOP in fees than reached miners, and fees earn no vouchers. 50x is the SDK's own default;
+// above it, wait the spike out. Each opened-but-failed channel also costs fees, so cap those per run.
+const maxFeeMultiplier = Number(env('MAX_FEE_MULTIPLIER', '50'));
+const maxFailedChannels = Number(env('MAX_FAILED_CHANNELS', '2'));
 const maxSessions = Number(env('MAX_SESSIONS', '20'));
 const maxFailures = Number(env('MAX_FAILURES', '5'));
 const chunkChars = Number(env('CHUNK_CHARS', '4000'));
@@ -117,11 +119,11 @@ async function main() {
   const modelHash = await resolveModelHash(env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network/v1'), await fetchOfferRows(meshUrl, { pages: 5 }));
 
   summary(`## Daily FLOP spend (${model})\n\n| # | code | miner | paid FLOP |\n|---|---|---|---|`);
-  let done = 0, failures = 0, paid = 0;
+  let done = 0, failures = 0, paid = 0, failedChannels = 0;
   const rpcClient = sharedClient(rpc, signer, log);
   // Stop starting sessions well before the step timeout, so the outputs below are written and the chain goes on.
   const stopAt = Date.now() + Number(env('SPEND_BUDGET_MINUTES', '95')) * 60000;
-  for (let i = 0; i < maxSessions && failures < maxFailures; i++) {
+  for (let i = 0; i < maxSessions && failures < maxFailures && failedChannels < maxFailedChannels; i++) {
     if (Date.now() > stopAt) { log('time budget used; leaving the rest to the next run'); break; }
     const c = queue[i % queue.length];
     const diffText = c.text.split('\n').map((l) => '+' + l).join('\n');
@@ -145,6 +147,7 @@ async function main() {
       const first = cleanReply(out.reply).split('\n').find((l) => l.trim()) ?? '';
       if (first) log(`  ${first.slice(0, 200)}`);
     } catch (err) {
+      if (err.channelId && ++failedChannels >= maxFailedChannels) log(`${failedChannels} opened channels failed this run; stopping to save fees`);
       if (err.unfunded) { log('wallet balance is below the cheapest offer plus fees; done for today'); break; }
       if (err.channelId && await channelReleased(err.channelId).catch(() => false)) {
         // The SDK already refunded it (e.g. the miner timed out): skip this miner and go on.
