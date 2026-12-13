@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { encodeAddress } from '@polkadot/util-crypto';
 import { buildMessages, cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
-import { loadSigner, reviewOnFlop, sharedClient } from '../src/flop.mjs';
+import { freeBalance, loadSigner, reviewOnFlop, sharedClient } from '../src/flop.mjs';
 import { recoverChannel } from '../src/recover.mjs';
 import { candidatesFromRows, fetchOfferRows, modelHashOf } from '../src/discover.mjs';
 
@@ -86,12 +86,14 @@ async function offerSource() {
   return meshUrl;
 }
 
-async function candidatesFor(own, modelHash) {
+async function candidatesFor(own, modelHash, budget) {
   const rows = await fetchOfferRows(meshUrl, { pages: 5 });
   const indexerUrl = await offerSource();
   // Largest offers first: a settled session pays about 85% of its escrow, and the faucet's refill grows
   // with what was spent, so fewer, larger sessions spend the day's FLOP sooner on a busy network.
-  return candidatesFromRows(rows, { exclude: [...own, ...skip], model, modelHash, maxEscrow: maxFlop })
+  // Only offers the wallet can pay now (escrow + fee reserve), so a low balance still finds the small ones.
+  const cap = budget !== undefined && budget < maxFlop ? budget : maxFlop;
+  return candidatesFromRows(rows, { exclude: [...own, ...skip], model, modelHash, maxEscrow: cap })
     .reverse()
     .slice(0, 8)
     .map((m) => ({ source: 'directory', miner: m.miner, endpoint: m.endpoint, via: 'offer', maxFlop: m.minEscrow, indexerUrl }));
@@ -130,8 +132,11 @@ async function main() {
       language,
     });
     let candidates;
-    try { candidates = await candidatesFor(own, modelHash); } catch (err) { failures++; log(`offer directory: ${err.message}`); continue; }
-    if (!candidates.length) { failures++; log(`no signed ${model} offer within ${rawToFlop(maxFlop)} FLOP`); continue; }
+    let budget;
+    try { budget = (await freeBalance((await rpcClient.get()).api, signer.address)) - feeReserve; } catch { budget = undefined; }
+    if (budget !== undefined && budget <= 0n) { log('wallet balance is below the fee reserve; done for now'); break; }
+    try { candidates = await candidatesFor(own, modelHash, budget); } catch (err) { failures++; log(`offer directory: ${err.message}`); continue; }
+    if (!candidates.length) { failures++; log(`no signed ${model} offer within ${rawToFlop(budget !== undefined && budget < maxFlop ? budget : maxFlop)} FLOP`); continue; }
     try {
       const out = await reviewOnFlop({ maxFeeMultiplier, rpc, client: await rpcClient.get(), signer, candidates, model, messages, feeReserve, maxTokens: Number(env('MAX_TOKENS', '700')), log });
       done++; failures = 0; paid += Number(out.paidFlop ?? 0);
@@ -164,7 +169,6 @@ async function main() {
   }
   if (process.env.GITHUB_OUTPUT) {
     try {
-      const { freeBalance } = await import('../src/flop.mjs');
       const left = rawToFlop(await freeBalance((await rpcClient.get()).api, signer.address));
       appendFileSync(process.env.GITHUB_OUTPUT, `remaining=${left}\nsessions=${done}\n`);
       log(`remaining balance ${left} FLOP`);
