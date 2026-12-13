@@ -21,9 +21,9 @@ const model = env('FLOP_MODEL', 'qwen/qwen3-14b');
 const language = env('REVIEW_LANGUAGE', 'tr');
 const maxFlop = flopToRaw(env('MAX_FLOP', '5'));
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '0.6'));
-// Testnet fees spike under load (the runtime caps the multiplier at 100x); the SDK refuses to open above 50x
-// by default, which stalled spending for hours. Fees are test FLOP, so accept up to the runtime cap.
-const maxFeeMultiplier = Number(env('MAX_FEE_MULTIPLIER', '100'));
+// Testnet fees spike under load (the runtime caps the multiplier at 100x). At 100x, failed opens and refunds
+// burned more FLOP in fees than reached miners, and fees earn no vouchers, so wait out spikes above 40x.
+const maxFeeMultiplier = Number(env('MAX_FEE_MULTIPLIER', '40'));
 const maxSessions = Number(env('MAX_SESSIONS', '20'));
 const maxFailures = Number(env('MAX_FAILURES', '5'));
 const chunkChars = Number(env('CHUNK_CHARS', '4000'));
