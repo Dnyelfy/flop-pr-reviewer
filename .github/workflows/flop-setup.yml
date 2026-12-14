@@ -75,8 +75,9 @@ jobs:
         # GitHub runs this repo's schedule late or not at all, so each run starts the next one itself:
         # right away while FLOP is left and sessions go through, after 15 minutes when FLOP is left but
         # nothing went through, and after 50 minutes when the wallet is spent (the next run then asks
-        # the faucet again). Turn it off by disabling this workflow in the Actions tab.
-        if: always() && steps.spend.outcome != 'skipped' && steps.spend.outcome != 'cancelled'
+        # the faucet again). A run that skipped spending (e.g. a recovery-only run) also hands the chain
+        # on, since its presence made the run before it stand down. Turn it off by disabling this workflow.
+        if: always() && steps.spend.outcome != 'cancelled'
         env:
           GH_TOKEN: ${{ github.token }}
           CHAIN: ${{ inputs.chain || 0 }}
