@@ -22,9 +22,10 @@ const language = env('REVIEW_LANGUAGE', 'tr');
 const maxFlop = flopToRaw(env('MAX_FLOP', '5'));
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '0.6'));
 // Testnet fees spike under load (the runtime caps the multiplier at 100x). At 100x, failed opens and refunds
-// burned more FLOP in fees than reached miners, and fees earn no vouchers. 50x is the SDK's own default;
-// above it, wait the spike out. Each opened-but-failed channel also costs fees, so cap those per run.
-const maxFeeMultiplier = Number(env('MAX_FEE_MULTIPLIER', '50'));
+// burned more FLOP in fees than reached miners, and fees earn no vouchers. Daytime fees sit near 90x, and
+// FLOP held earns nothing, so the owner chose 100x (the runtime's cap); the per-run caps below on failed
+// channels and chain refusals keep the fee loss of a bad run to a few FLOP.
+const maxFeeMultiplier = Number(env('MAX_FEE_MULTIPLIER', '100'));
 const maxFailedChannels = Number(env('MAX_FAILED_CHANNELS', '2'));
 // A refusal such as MinerCapacityFullyReserved comes from the chain, so the open was a paid transaction.
 const maxChainRefusals = Number(env('MAX_CHAIN_REFUSALS', '3'));
