@@ -26,6 +26,8 @@ const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '0.6'));
 // above it, wait the spike out. Each opened-but-failed channel also costs fees, so cap those per run.
 const maxFeeMultiplier = Number(env('MAX_FEE_MULTIPLIER', '50'));
 const maxFailedChannels = Number(env('MAX_FAILED_CHANNELS', '2'));
+// A refusal such as MinerCapacityFullyReserved comes from the chain, so the open was a paid transaction.
+const maxChainRefusals = Number(env('MAX_CHAIN_REFUSALS', '3'));
 const maxSessions = Number(env('MAX_SESSIONS', '20'));
 const maxFailures = Number(env('MAX_FAILURES', '5'));
 const chunkChars = Number(env('CHUNK_CHARS', '4000'));
@@ -119,11 +121,11 @@ async function main() {
   const modelHash = await resolveModelHash(env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network/v1'), await fetchOfferRows(meshUrl, { pages: 5 }));
 
   summary(`## Daily FLOP spend (${model})\n\n| # | code | miner | paid FLOP |\n|---|---|---|---|`);
-  let done = 0, failures = 0, paid = 0, failedChannels = 0;
+  let done = 0, failures = 0, paid = 0, failedChannels = 0, chainRefusals = 0;
   const rpcClient = sharedClient(rpc, signer, log);
   // Stop starting sessions well before the step timeout, so the outputs below are written and the chain goes on.
   const stopAt = Date.now() + Number(env('SPEND_BUDGET_MINUTES', '95')) * 60000;
-  for (let i = 0; i < maxSessions && failures < maxFailures && failedChannels < maxFailedChannels; i++) {
+  for (let i = 0; i < maxSessions && failures < maxFailures && failedChannels < maxFailedChannels && chainRefusals < maxChainRefusals; i++) {
     if (Date.now() > stopAt) { log('time budget used; leaving the rest to the next run'); break; }
     const c = queue[i % queue.length];
     const diffText = c.text.split('\n').map((l) => '+' + l).join('\n');
@@ -147,6 +149,10 @@ async function main() {
       const first = cleanReply(out.reply).split('\n').find((l) => l.trim()) ?? '';
       if (first) log(`  ${first.slice(0, 200)}`);
     } catch (err) {
+      for (const m of String(err.message).matchAll(/(5[1-9A-HJ-NP-Za-km-z]{46,47}): computeChannel\.(\w+)/g)) {
+        skip.add(m[1]); chainRefusals++;
+      }
+      if (chainRefusals >= maxChainRefusals) log(`${chainRefusals} paid channel opens refused by the chain this run; stopping to save fees`);
       if (err.channelId && ++failedChannels >= maxFailedChannels) log(`${failedChannels} opened channels failed this run; stopping to save fees`);
       if (err.unfunded) { log('wallet balance is below the cheapest offer plus fees; done for today'); break; }
       if (err.channelId && await channelReleased(err.channelId).catch(() => false)) {
