@@ -102,3 +102,20 @@ test('daily-spend chunks rotate by day and cover every line', async () => {
   const firstFile = a.filter((c) => c.file === 'src/review.mjs');
   assert.equal(firstFile[0].from, 1);
 });
+
+test('daily loss ledger: today counts, other days and junk reset', async () => {
+  const { readLedger, runLoss } = await import('../scripts/daily-spend.mjs');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const f = join(mkdtempSync(join(tmpdir(), 'ledger-')), 'l.json');
+  assert.deepEqual(readLedger(f, '2026-12-15'), { day: '2026-12-15', loss: 0 });
+  writeFileSync(f, JSON.stringify({ day: '2026-12-15', loss: 2.5 }));
+  assert.equal(readLedger(f, '2026-12-15').loss, 2.5);
+  assert.equal(readLedger(f, '2026-12-16').loss, 0);
+  writeFileSync(f, 'not json');
+  assert.equal(readLedger(f, '2026-12-15').loss, 0);
+  assert.equal(runLoss(19.27, 16.83, 0).toFixed(2), '2.44');
+  assert.equal(runLoss(10, 5, 4.17).toFixed(2), '0.83');
+  assert.equal(runLoss(10, 12, 0), 0);
+});

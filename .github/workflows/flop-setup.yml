@@ -65,12 +65,28 @@ jobs:
         run: node scripts/faucet-claim.mjs
         env:
           FAUCET_WAIT_MINUTES: '6'
+      - name: Today's date
+        id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - name: Load today's fee-loss ledger
+        # FLOP lost to fees today, summed over every run; spending stops for the day at MAX_DAILY_LOSS_FLOP.
+        uses: actions/cache/restore@v4
+        with:
+          path: .flop-loss
+          key: flop-loss-${{ steps.day.outputs.day }}-${{ github.run_id }}
+          restore-keys: flop-loss-${{ steps.day.outputs.day }}-
       - name: Spend on reviews
         id: spend
         if: github.event_name == 'schedule' || inputs.spend
         timeout-minutes: 130
         # Spends whatever the faucet gave: one paid review per signed offer until the balance runs out.
         run: node scripts/daily-spend.mjs
+      - name: Save today's fee-loss ledger
+        if: always() && hashFiles('.flop-loss/ledger.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .flop-loss
+          key: flop-loss-${{ steps.day.outputs.day }}-${{ github.run_id }}
       - name: Start the next run
         # GitHub runs this repo's schedule late or not at all, so each run starts the next one itself:
         # right away while FLOP is left and sessions go through, after 15 minutes when FLOP is left but
@@ -84,7 +100,12 @@ jobs:
           SESSIONS: ${{ steps.spend.outputs.sessions }}
           REMAINING: ${{ steps.spend.outputs.remaining }}
           STUCK: ${{ steps.spend.outputs.stuck }}
+          HALTED: ${{ steps.spend.outputs.halted }}
         run: |
+          if [ "$HALTED" = "1" ]; then
+            echo "today's fee-loss limit is reached; not starting another run (the hourly schedule tries again, and spending resumes tomorrow UTC)"
+            exit 0
+          fi
           NEXT=$(( ${CHAIN:-0} + 1 ))
           if [ -n "$REMAINING" ] && awk "BEGIN{exit !($REMAINING < 1.2)}"; then WAIT=3000
           elif [ "$SESSIONS" = "0" ]; then WAIT=900

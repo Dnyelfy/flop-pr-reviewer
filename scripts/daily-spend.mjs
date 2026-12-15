@@ -6,7 +6,8 @@
 // after a channel was opened stops the run and reports the channel for recovery.
 //   FLOP_KEYSTORE=… node scripts/daily-spend.mjs
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { encodeAddress } from '@polkadot/util-crypto';
 import { buildMessages, cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
 import { freeBalance, loadSigner, reviewOnFlop, sharedClient } from '../src/flop.mjs';
@@ -21,11 +22,14 @@ const model = env('FLOP_MODEL', 'qwen/qwen3-14b');
 const language = env('REVIEW_LANGUAGE', 'tr');
 const maxFlop = flopToRaw(env('MAX_FLOP', '5'));
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '0.6'));
-// Testnet fees spike under load (the runtime caps the multiplier at 100x). At 100x, failed opens and refunds
-// burned more FLOP in fees than reached miners, and fees earn no vouchers. Daytime fees sit near 90x, and
-// FLOP held earns nothing, so the owner chose 100x (the runtime's cap); the per-run caps below on failed
-// channels and chain refusals keep the fee loss of a bad run to a few FLOP.
-const maxFeeMultiplier = Number(env('MAX_FEE_MULTIPLIER', '100'));
+// Testnet fees spike under load (the runtime caps the multiplier at 100x). On 14 Dec, at 100x, chained runs
+// opened 7 channels that no miner served and burned about 18 FLOP in fees with no payment, and fees earn no
+// vouchers. At or under 50x sessions went through, so the ceiling is 50x and the bot waits when fees are higher.
+const maxFeeMultiplier = Number(env('MAX_FEE_MULTIPLIER', '50'));
+// FLOP lost today (UTC) to fees and to escrow still locked, summed over every run through a ledger file that
+// the workflow keeps in the Actions cache. Once it reaches this, no run spends again until the next UTC day.
+const maxDailyLoss = Number(env('MAX_DAILY_LOSS_FLOP', '3'));
+const ledgerFile = env('FLOP_LOSS_FILE', '.flop-loss/ledger.json');
 const maxFailedChannels = Number(env('MAX_FAILED_CHANNELS', '2'));
 // A refusal such as MinerCapacityFullyReserved comes from the chain, so the open was a paid transaction.
 const maxChainRefusals = Number(env('MAX_CHAIN_REFUSALS', '3'));
@@ -113,6 +117,18 @@ export async function resolveModelHash(gatewayUrl, directoryRows) {
   }
 }
 
+/** Today's ledger: { day, loss } in FLOP; a ledger from an earlier day starts over at zero. */
+export function readLedger(file, day) {
+  try {
+    const l = JSON.parse(readFileSync(file, 'utf8'));
+    if (l.day === day && Number.isFinite(l.loss)) return { day, loss: Math.max(0, l.loss) };
+  } catch {}
+  return { day, loss: 0 };
+}
+
+/** FLOP that left the wallet without reaching a miner: start - now - paid, never below zero. */
+export const runLoss = (startFlop, nowFlop, paidFlop) => Math.max(0, startFlop - nowFlop - paidFlop);
+
 async function main() {
   const signer = await loadSigner(env('FLOP_KEYSTORE', ''), process.env.FLOP_KEY_PASSWORD ?? '');
   const own = [signer.address, encodeAddress(signer.publicKey, 42)];
@@ -124,10 +140,34 @@ async function main() {
   summary(`## Daily FLOP spend (${model})\n\n| # | code | miner | paid FLOP |\n|---|---|---|---|`);
   let done = 0, failures = 0, paid = 0, failedChannels = 0, chainRefusals = 0;
   const rpcClient = sharedClient(rpc, signer, log);
+  const day = new Date().toISOString().slice(0, 10);
+  const ledger = readLedger(ledgerFile, day);
+  const balanceFlop = async () => Number(rawToFlop(await freeBalance((await rpcClient.get()).api, signer.address)));
+  let startFlop;
+  try { startFlop = await balanceFlop(); } catch { startFlop = undefined; }
+  const lossNow = async () => {
+    if (startFlop === undefined) return ledger.loss;
+    try { return ledger.loss + runLoss(startFlop, await balanceFlop(), paid); } catch { return ledger.loss; }
+  };
+  const saveLedger = async () => {
+    const loss = await lossNow();
+    mkdirSync(dirname(ledgerFile), { recursive: true });
+    writeFileSync(ledgerFile, JSON.stringify({ day, loss }));
+    return loss;
+  };
+  let halted = false;
+  log(`today's fee loss so far ${ledger.loss.toFixed(4)} FLOP (limit ${maxDailyLoss})`);
   // Stop starting sessions well before the step timeout, so the outputs below are written and the chain goes on.
   const stopAt = Date.now() + Number(env('SPEND_BUDGET_MINUTES', '95')) * 60000;
   for (let i = 0; i < maxSessions && failures < maxFailures && failedChannels < maxFailedChannels && chainRefusals < maxChainRefusals; i++) {
     if (Date.now() > stopAt) { log('time budget used; leaving the rest to the next run'); break; }
+    const lost = await lossNow();
+    if (lost >= maxDailyLoss) {
+      halted = true;
+      log(`today's fee loss ${lost.toFixed(4)} FLOP reached the ${maxDailyLoss} FLOP limit; no more spending until tomorrow (UTC)`);
+      summary(`\n**Stopped: ${lost.toFixed(4)} FLOP lost to fees today (limit ${maxDailyLoss}).**`);
+      break;
+    }
     const c = queue[i % queue.length];
     const diffText = c.text.split('\n').map((l) => '+' + l).join('\n');
     const messages = buildMessages({
@@ -184,6 +224,12 @@ async function main() {
       log(`remaining balance ${left} FLOP`);
     } catch (err) { log(`could not read the balance: ${err.message}`); }
   }
+  // Escrow still locked counts as lost here; a later refund does not lower today's total (errs on the safe side).
+  try {
+    const loss = await saveLedger();
+    log(`today's fee loss ${loss.toFixed(4)} FLOP`);
+    if (loss >= maxDailyLoss) halted = true;
+  } catch (err) { log(`could not write the loss ledger: ${err.message}`); }
   await rpcClient.close();
   summary(`\n**${done} session(s), ${paid.toFixed(4)} FLOP paid to miners.**`);
   log(`${done} session(s), ${paid.toFixed(4)} FLOP paid`);
@@ -197,6 +243,7 @@ async function main() {
   }
   // The next run of the chain refunds what is still locked.
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `stuck=${left.join(' ')}\n`);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `halted=${halted ? 1 : 0}\n`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
