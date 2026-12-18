@@ -119,3 +119,14 @@ test('daily loss ledger: today counts, other days and junk reset', async () => {
   assert.equal(runLoss(10, 5, 4.17).toFixed(2), '0.83');
   assert.equal(runLoss(10, 12, 0), 0);
 });
+
+test('daily-spend packs chunks of several files into one turn', async () => {
+  const { chunks, pack } = await import('../scripts/daily-spend.mjs');
+  const parts = chunks(['src/review.mjs', 'src/github.mjs', 'src/discover.mjs'], 2000, 0);
+  const batches = pack(parts, 9000);
+  assert.ok(batches.length < parts.length);
+  assert.ok(batches.every((b) => b.diffText.startsWith('+++ b/')));
+  const all = batches.map((b) => b.diffText).join('\n');
+  for (const p of parts) assert.ok(all.includes(`+++ b/${p.file}`));
+  assert.ok(batches.some((b) => b.label.includes(', ')));
+});

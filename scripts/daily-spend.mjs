@@ -35,7 +35,11 @@ const maxFailedChannels = Number(env('MAX_FAILED_CHANNELS', '2'));
 const maxChainRefusals = Number(env('MAX_CHAIN_REFUSALS', '3'));
 const maxSessions = Number(env('MAX_SESSIONS', '20'));
 const maxFailures = Number(env('MAX_FAILURES', '5'));
-const chunkChars = Number(env('CHUNK_CHARS', '4000'));
+// Since Dec 2026 an Agent voucher is min(escrow, G_n x price): it counts the compute a miner did, not the FLOP
+// paid. qwen3-14b is priced at 2e-8 FLOP per GFLOP on chain, so a session earns by the tokens it processes, and any
+// escrow above that only pays the miner. Hence the cheapest offers, and as much text per turn as a turn allows:
+// a long prompt (prefill is fast) and a long reply, within the SDK's 60 s turn timeout.
+const chunkChars = Number(env('CHUNK_CHARS', '24000'));
 const meshUrl = env('FLOP_DIRECTORY_URL', 'https://flopmesh.com');
 const rpc = env('FLOP_RPC', 'wss://testnet.flop.network');
 // Endpoints come from the directory; the session checks offers against the official mailbox,
@@ -61,6 +65,22 @@ export function chunks(files, size, day) {
   if (!out.length) return out;
   const k = day % out.length;
   return [...out.slice(k), ...out.slice(0, k)];
+}
+
+/** Consecutive chunks packed into batches of up to `size` characters, so one turn reviews several files. */
+export function pack(parts, size) {
+  const out = [];
+  let cur = null;
+  for (const c of parts) {
+    if (cur && cur.chars + c.text.length > size) { out.push(cur); cur = null; }
+    if (!cur) cur = { parts: [], chars: 0 };
+    cur.parts.push(c); cur.chars += c.text.length;
+  }
+  if (cur) out.push(cur);
+  return out.map((b) => ({
+    label: b.parts.map((c) => `${c.file}:${c.from}-${c.to}`).join(', '),
+    diffText: b.parts.map((c) => `+++ b/${c.file}\n` + c.text.split('\n').map((l) => '+' + l).join('\n')).join('\n'),
+  }));
 }
 
 /** True once a channel is gone or closed on chain, i.e. its escrow is no longer held. */
@@ -98,12 +118,10 @@ async function offerSource() {
 async function candidatesFor(own, modelHash, budget) {
   const rows = await fetchOfferRows(meshUrl, { pages: 5 });
   const indexerUrl = await offerSource();
-  // Largest offers first: a settled session pays about 85% of its escrow, and the faucet's refill grows
-  // with what was spent, so fewer, larger sessions spend the day's FLOP sooner on a busy network.
-  // Only offers the wallet can pay now (escrow + fee reserve), so a low balance still finds the small ones.
+  // Cheapest offers first: vouchers count the compute done, not the escrow (see chunkChars above).
+  // Only offers the wallet can pay now (escrow + fee reserve).
   const cap = budget !== undefined && budget < maxFlop ? budget : maxFlop;
   return candidatesFromRows(rows, { exclude: [...own, ...skip], model, modelHash, maxEscrow: cap })
-    .reverse()
     .slice(0, 8)
     .map((m) => ({ source: 'directory', miner: m.miner, endpoint: m.endpoint, via: 'offer', maxFlop: m.minEscrow, indexerUrl }));
 }
@@ -134,7 +152,7 @@ async function main() {
   const own = [signer.address, encodeAddress(signer.publicKey, 42)];
   const files = execFileSync('git', ['ls-files', 'src', 'scripts', 'test', 'action.yml', '.github/workflows'], { encoding: 'utf8' })
     .split('\n').filter((f) => /\.(mjs|js|yml)$/.test(f));
-  const queue = chunks(files, chunkChars, Math.floor(Date.now() / 86400000));
+  const queue = pack(chunks(files, 6000, Math.floor(Date.now() / 86400000)), chunkChars);
   const modelHash = await resolveModelHash(env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network/v1'), await fetchOfferRows(meshUrl, { pages: 5 }));
 
   summary(`## Daily FLOP spend (${model})\n\n| # | code | miner | paid FLOP |\n|---|---|---|---|`);
@@ -169,11 +187,10 @@ async function main() {
       break;
     }
     const c = queue[i % queue.length];
-    const diffText = c.text.split('\n').map((l) => '+' + l).join('\n');
     const messages = buildMessages({
-      title: `Code audit: ${c.file} lines ${c.from}-${c.to}`,
+      title: `Code audit: ${c.label}`,
       body: 'Review this existing code as if it were newly added.',
-      diffText: `+++ b/${c.file}\n${diffText}`,
+      diffText: c.diffText,
       language,
     });
     let candidates;
@@ -183,10 +200,10 @@ async function main() {
     try { candidates = await candidatesFor(own, modelHash, budget); } catch (err) { failures++; log(`offer directory: ${err.message}`); continue; }
     if (!candidates.length) { failures++; log(`no signed ${model} offer within ${rawToFlop(budget !== undefined && budget < maxFlop ? budget : maxFlop)} FLOP`); continue; }
     try {
-      const out = await reviewOnFlop({ maxFeeMultiplier, rpc, client: await rpcClient.get(), signer, candidates, model, messages, feeReserve, maxTokens: Number(env('MAX_TOKENS', '700')), log });
+      const out = await reviewOnFlop({ maxFeeMultiplier, rpc, client: await rpcClient.get(), signer, candidates, model, messages, feeReserve, maxTokens: Number(env('MAX_TOKENS', '1200')), log });
       done++; failures = 0; paid += Number(out.paidFlop ?? 0);
-      log(`session ${done}: ${c.file}:${c.from}-${c.to} paid ${out.paidFlop ?? '?'} FLOP to ${out.miner}, channel ${out.channelId}`);
-      summary(`| ${done} | \`${c.file}:${c.from}-${c.to}\` | \`${String(out.miner).slice(0, 10)}…\` | ${out.paidFlop ?? '?'} |`);
+      log(`session ${done}: ${c.label.slice(0, 120)} paid ${out.paidFlop ?? '?'} FLOP to ${out.miner}, channel ${out.channelId}`);
+      summary(`| ${done} | \`${c.label.slice(0, 80)}\` | \`${String(out.miner).slice(0, 10)}…\` | ${out.paidFlop ?? '?'} |`);
       const first = cleanReply(out.reply).split('\n').find((l) => l.trim()) ?? '';
       if (first) log(`  ${first.slice(0, 200)}`);
     } catch (err) {
