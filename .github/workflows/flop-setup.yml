@@ -26,6 +26,10 @@ on:
         description: Channel id to refund (a force-open the miner never acknowledged)
         type: string
         default: ''
+      trial:
+        description: One careful session at up to 100x fees (smallest offer, stops after one try, no chain)
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: write   # lets a run start the next one while FLOP is left to spend
@@ -80,6 +84,15 @@ jobs:
         if: github.event_name == 'schedule' || inputs.spend
         timeout-minutes: 130
         # Spends whatever the faucet gave: one paid review per signed offer until the balance runs out.
+        # A trial run tries a single session at up to 100x fees and stops after one channel either way.
+        env:
+          MAX_FEE_MULTIPLIER: ${{ inputs.trial && '100' || '' }}
+          MAX_SESSIONS: ${{ inputs.trial && '1' || '' }}
+          MAX_FAILED_CHANNELS: ${{ inputs.trial && '1' || '' }}
+          MAX_DAILY_LOSS_FLOP: ${{ inputs.trial && '2' || '' }}
+          MAX_FLOP: ${{ inputs.trial && '0.5' || '' }}
+          FEE_RESERVE_FLOP: ${{ inputs.trial && '1.5' || '' }}
+          SPEND_BUDGET_MINUTES: ${{ inputs.trial && '60' || '' }}
         run: node scripts/daily-spend.mjs
       - name: Save today's fee-loss ledger
         if: always() && hashFiles('.flop-loss/ledger.json') != ''
@@ -93,7 +106,7 @@ jobs:
         # nothing went through, and after 50 minutes when the wallet is spent (the next run then asks
         # the faucet again). A run that skipped spending (e.g. a recovery-only run) also hands the chain
         # on, since its presence made the run before it stand down. Turn it off by disabling this workflow.
-        if: always() && steps.spend.outcome != 'cancelled'
+        if: always() && steps.spend.outcome != 'cancelled' && !inputs.trial
         env:
           GH_TOKEN: ${{ github.token }}
           CHAIN: ${{ inputs.chain || 0 }}
