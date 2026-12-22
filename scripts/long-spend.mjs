@@ -12,7 +12,7 @@
 //
 //   FLOP_KEYSTORE=... node scripts/long-spend.mjs            (LONG_DRY=1: verify and quote, buy nothing)
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { computeChannel as cc } from '@flop-labs/sdk';
 import { ApiPromise, WsProvider } from '@polkadot/api';
@@ -224,7 +224,8 @@ async function main() {
   const chosen = plans[0];
 
   // One channel, journaled to disk so a later run can reconcile it.
-  mkdirSync(`${stateDir}/sessions`, { recursive: true });
+  // The SDK journal refuses directories that group or others can read.
+  for (const d of [stateDir, `${stateDir}/sessions`, `${stateDir}/payers`]) { mkdirSync(d, { recursive: true, mode: 0o700 }); chmodSync(d, 0o700); }
   const submitter = new cc.FlopChainSubmitter(api, signer, true);
   const journal = new cc.FileSpendJournal(`${stateDir}/sessions`, TESTNET_GENESIS, submitter.payer, { payersRoot: `${stateDir}/payers` });
   await journal.acquire();
