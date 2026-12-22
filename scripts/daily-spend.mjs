@@ -10,7 +10,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path';
 import { encodeAddress } from '@polkadot/util-crypto';
 import { buildMessages, cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
-import { freeBalance, loadSigner, reviewOnFlop, rpcStable, sharedClient } from '../src/flop.mjs';
+import { freeBalance, loadSigner, reviewOnFlop, sharedClient, stableEndpoint } from '../src/flop.mjs';
 import { recoverChannel } from '../src/recover.mjs';
 import { candidatesFromRows, fetchOfferRows, modelHashOf } from '../src/discover.mjs';
 
@@ -41,7 +41,8 @@ const maxFailures = Number(env('MAX_FAILURES', '5'));
 // a long prompt (prefill is fast) and a long reply, within the SDK's 60 s turn timeout.
 const chunkChars = Number(env('CHUNK_CHARS', '24000'));
 const meshUrl = env('FLOP_DIRECTORY_URL', 'https://flopmesh.com');
-const rpc = env('FLOP_RPC', 'wss://testnet.flop.network');
+// Flop's public RPC first, then community backups (they never see the key: signing is local).
+const rpc = env('FLOP_RPC', 'wss://testnet.flop.network,wss://flop-testnet-rpc.publicnode.com,wss://flop-testnet-rpc.rubynodes.io');
 // Endpoints come from the directory; the session checks offers against the official mailbox,
 // which drops used offer nonces sooner than the directory's cache.
 const mailboxUrl = env('FLOP_INDEXER_URL', 'https://mailbox.testnet.flop.network');
@@ -212,9 +213,10 @@ async function main() {
     try { candidates = await candidatesFor(own, modelHash, budget); } catch (err) { failures++; log(`offer directory: ${err.message}`); continue; }
     if (!candidates.length) { failures++; log(`no signed ${model} offer within ${rawToFlop(budget !== undefined && budget < maxFlop ? budget : maxFlop)} FLOP`); continue; }
     // Open only while the RPC socket holds; a drop mid-session lost every open fee on 22 Dec.
-    const health = await rpcStable(rpc, Number(env('RPC_CHECK_SECONDS', '45')) * 1000);
-    if (!health.ok) { failures++; log(`RPC socket not stable (${health.why}); not opening, waiting 2 minutes`); await new Promise((r) => setTimeout(r, 120000)); continue; }
-    log(`RPC socket stable (${health.blocks} new blocks); opening with a fresh connection`);
+    const health = await stableEndpoint(rpc, Number(env('RPC_CHECK_SECONDS', '45')) * 1000);
+    if (!health.ok) { failures++; log(`no RPC socket stable (${health.why}); not opening, waiting 2 minutes`); await new Promise((r) => setTimeout(r, 120000)); continue; }
+    log(`RPC socket stable at ${new URL(health.endpoint).host} (${health.blocks} new blocks); opening with a fresh connection`);
+    rpcClient.prefer(health.endpoint);
     await rpcClient.reset();
     try {
       const out = await reviewOnFlop({ maxFeeMultiplier, rpc, client: await rpcClient.get(), signer, candidates, model, messages, feeReserve, maxTokens: Number(env('MAX_TOKENS', '2048')), log });

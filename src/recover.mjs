@@ -42,7 +42,7 @@ export function nextStep(channel, head) {
  * Returns a one-line description of what happened.
  */
 export async function recoverChannel({ rpc, signer, channelId, maxWaitMs = 0, log = () => {} }) {
-  const api = await ApiPromise.create({ provider: new WsProvider(rpc), noInitWarn: true });
+  const api = await ApiPromise.create({ provider: new WsProvider(String(rpc).split(',').map((u) => u.trim()).filter(Boolean)), noInitWarn: true });
   const deadline = Date.now() + maxWaitMs;
   try {
     for (;;) {

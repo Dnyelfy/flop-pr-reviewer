@@ -39,33 +39,60 @@ export function hexId(id) {
   return String(id);
 }
 
-/** One FLOP client, kept open; reconnected with backoff when the RPC drops or refuses. */
+/** FLOP Testnet's genesis; a backup RPC must serve this chain. */
+export const TESTNET_GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
+
+/** The RPC endpoints to try, in order: a comma-separated list (FLOP_RPCS style) or one URL. */
+export function rpcList(rpc) {
+  return String(rpc).split(',').map((u) => u.trim()).filter(Boolean);
+}
+
+/**
+ * One FLOP client, kept open; reconnected with backoff when the RPC drops or refuses. `rpc` may list
+ * several endpoints: the preferred one (see prefer()) is tried first, then the others. Every endpoint
+ * must serve the Testnet genesis; signing stays local, so a backup never sees the key.
+ */
 export function sharedClient(rpc, signer, log = () => {}) {
   let client;
+  const all = rpcList(rpc);
+  let preferred = all[0];
   return {
     async get() {
       if (client?.api?.isConnected) return client;
       if (client) await client.disconnect().catch(() => {});
       client = undefined;
       for (let i = 0; ; i++) {
-        try { client = await FlopClient.createWithKeypair(rpc, signer); return client; } catch (err) {
-          if (i >= 5) throw err;
-          const wait = Math.min(240000, 15000 * 2 ** i);
-          log(`RPC unreachable (${err.message.slice(0, 80)}); retrying in ${wait / 1000}s`);
-          await new Promise((r) => setTimeout(r, wait));
+        const order = [preferred, ...all.filter((u) => u !== preferred)];
+        let last;
+        for (const url of order) {
+          try { client = await FlopClient.createWithKeypair(url, signer, { expectedGenesisHash: TESTNET_GENESIS }); preferred = url; return client; } catch (err) { last = err; }
         }
+        if (i >= 5) throw last;
+        const wait = Math.min(240000, 15000 * 2 ** i);
+        log(`RPC unreachable (${String(last?.message).slice(0, 80)}); retrying in ${wait / 1000}s`);
+        await new Promise((r) => setTimeout(r, wait));
       }
     },
+    /** Use this endpoint first from the next connection on. */
+    prefer(url) { if (all.includes(url)) preferred = url; },
+    endpoint() { return preferred; },
     /** Drop the current connection, so the next get() starts a fresh one. */
     async reset() { if (client) await client.disconnect().catch(() => {}); client = undefined; },
     async close() { if (client) await client.disconnect().catch(() => {}); },
   };
 }
 
-/**
- * Whether the RPC WebSocket stays up for `ms`: a separate connection that must not drop and must see
- * new blocks. A session needs the socket for minutes; when it drops mid-session the open fee is lost.
- */
+/** The first endpoint of `rpc` whose socket holds for `ms` (see rpcStable), or why none did. */
+export async function stableEndpoint(rpc, ms = 45000) {
+  const why = [];
+  for (const url of rpcList(rpc)) {
+    const h = await rpcStable(url, ms);
+    if (h.ok) return { ...h, endpoint: url };
+    why.push(`${new URL(url).host}: ${h.why}`);
+  }
+  return { ok: false, why: why.join('; ') };
+}
+
 export async function rpcStable(rpc, ms = 45000) {
   const { WsProvider } = await import('@polkadot/api');
   const p = new WsProvider(rpc, false);
@@ -77,6 +104,8 @@ export async function rpcStable(rpc, ms = 45000) {
     await p.connect();
     await Promise.race([up, new Promise((_, rej) => setTimeout(() => rej(new Error('connect timeout')), 15000))]);
     dropped = false;
+    const genesis = await p.send('chain_getBlockHash', [0]);
+    if (String(genesis).toLowerCase() !== TESTNET_GENESIS) return { ok: false, why: `wrong chain ${String(genesis).slice(0, 10)}` };
     const first = parseInt((await p.send('chain_getHeader', [])).number, 16);
     const end = Date.now() + ms;
     while (Date.now() < end && !dropped) await new Promise((r) => setTimeout(r, 5000));
@@ -118,7 +147,7 @@ export async function freeBalance(api, address) {
  * escrow must be recovered first, and the channel ID is reported for that.
  */
 export async function reviewOnFlop({ maxFeeMultiplier, rpc, signer, candidates, model, messages, maxTokens, feeReserve, log, client: shared }) {
-  const client = shared ?? await FlopClient.createWithKeypair(rpc, signer);
+  const client = shared ?? await FlopClient.createWithKeypair(rpcList(rpc)[0], signer, { expectedGenesisHash: TESTNET_GENESIS });
   const errors = [];
   try {
     const balance = await freeBalance(client.api, signer.address);
