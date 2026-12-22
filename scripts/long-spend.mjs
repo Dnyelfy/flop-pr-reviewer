@@ -1,0 +1,364 @@
+#!/usr/bin/env node
+// Multi-turn paid code review: one channel per run, many turns on it.
+//
+// A channel open costs a network fee once, and since 17 Dec 2026 an Agent voucher counts the compute a miner
+// verifiably did (min(settled spend, 2e-8 FLOP x G_n)). One turn per channel, as daily-spend.mjs does, pays the open
+// fee for a single reply; here the same channel carries a whole review: a large slice of this repository's source,
+// then follow-up questions on it, each turn sent with the code again.
+//
+// How a bare channel works (FLOP SDK computeChannel.LongSession, no offer): the escrow is the miner's reservation
+// floor, rate x window x UnconsentedReservationTariff, paid whatever is used. The pallet settles at most
+// min(rate, cap) G_n per block since the open, so turns are spaced to that pace and the close waits for it.
+//
+//   FLOP_KEYSTORE=... node scripts/long-spend.mjs            (LONG_DRY=1: verify and quote, buy nothing)
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { computeChannel as cc } from '@flop-labs/sdk';
+import { ApiPromise, WsProvider } from '@polkadot/api';
+import { encodeAddress } from '@polkadot/util-crypto';
+import { cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
+import { TESTNET_GENESIS, freeBalance, loadSigner, stableEndpoint } from '../src/flop.mjs';
+import { fetchOfferRows } from '../src/discover.mjs';
+import { readLedger, runLoss } from './daily-spend.mjs';
+
+const env = (k, d) => (process.env[k] ?? '').trim() || d;
+const log = (m) => console.log(`[long-spend] ${new Date().toISOString().slice(11, 19)} ${m}`);
+const summary = (s) => { if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, s + '\n'); };
+const output = (s) => { if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, s + '\n'); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const minBig = (...v) => v.reduce((a, b) => (b < a ? b : a));
+const ceilDiv = (a, b) => (a + b - 1n) / b;
+const hexBytes = (h) => Uint8Array.from(Buffer.from(String(h).replace(/^0x/, ''), 'hex'));
+
+const dry = env('LONG_DRY', '') === '1';
+const model = env('FLOP_MODEL', 'qwen/qwen3-14b');
+const language = env('REVIEW_LANGUAGE', 'tr');
+const rpc = env('FLOP_RPC', 'wss://testnet.flop.network,wss://flop-testnet-rpc.publicnode.com,wss://flop-testnet-rpc.rubynodes.io');
+const gateway = env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network');
+const directory = env('FLOP_DIRECTORY_URL', 'https://flopmesh.com');
+// The most one channel may lock (its whole escrow); the first live test keeps it small.
+const maxEscrow = flopToRaw(env('LONG_MAX_ESCROW_FLOP', '1.5'));
+const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
+const maxFeeMultiplier = BigInt(env('MAX_FEE_MULTIPLIER', '100'));
+const maxDailyLoss = Number(env('MAX_DAILY_LOSS_FLOP', '10'));
+const ledgerFile = env('FLOP_LOSS_FILE', '.flop-loss/ledger.json');
+const stateDir = env('FLOP_LONG_STATE', '.flop-long');
+// Window in blocks (the runtime counts 1 s blocks; real blocks take about 1.75 s, so 2400 is about 70 minutes).
+const maxWindowBlocks = BigInt(env('LONG_WINDOW_BLOCKS', '2400'));
+const minWindowBlocks = 900n;
+const turnTimeoutSeconds = 300;
+const safetyBlocks = 40n;
+const closeBlocks = 100n;
+const maxTurnsWanted = Number(env('LONG_MAX_TURNS', '64'));
+const replyTokens = Number(env('LONG_REPLY_TOKENS', '512'));
+const codeChars = Number(env('LONG_CODE_CHARS', '42000'));
+const historyChars = Number(env('LONG_HISTORY_CHARS', '9000'));
+const probeMiners = Number(env('LONG_PROBE_MINERS', '40'));
+const voucherPerGn = 20000000000n; // 2e-8 FLOP per G_n (testnet voucher price)
+
+const QUESTIONS = {
+  tr: [
+    'Bu kodu bir kıdemli yazılımcı gibi incele: en önemli 5 hatayı veya riski dosya ve satır aralığıyla yaz.',
+    'Güvenlik açısından incele: anahtarlar, gizli bilgiler, dış girdiler ve ağ istekleri nerede risk taşıyor?',
+    'Hata yönetimini incele: hangi hatalar yutuluyor, hangi durumda program yanlış sonuçla devam edebilir?',
+    'Eşzamanlılık ve zamanlama sorunlarını bul: yarış durumları, zaman aşımları, tekrar denemeler doğru mu?',
+    'Bu koda eklenmesi gereken en önemli 5 birim testini yaz; her biri için neyi doğruladığını açıkla.',
+    'Performans: gereksiz ağ çağrıları, tekrarlanan işler ve bellek kullanımı açısından neler iyileştirilebilir?',
+    'Okunabilirlik: hangi fonksiyonlar bölünmeli, hangi isimler yanıltıcı, hangi yorumlar eksik?',
+    'Yapılandırma ve ortam değişkenlerini incele: varsayılanlar güvenli mi, eksik doğrulama var mı?',
+    'Bir yeni katkıcı için bu kodun nasıl çalıştığını adım adım anlatan kısa bir rehber yaz.',
+    'Önceki yanıtlarındaki önerilerden en değerli üçünü seç ve her biri için somut bir kod değişikliği öner.',
+    'Bu kodda ileride bakımı zorlaştıracak teknik borçları listele ve önceliklendir.',
+    'Kenar durumları bul: boş girdi, çok büyük girdi, ağ kesintisi ve beklenmeyen yanıtlar nasıl ele alınıyor?',
+  ],
+  en: [
+    'Review this code as a senior engineer: list the 5 most important bugs or risks with file and line range.',
+    'Review it for security: where do keys, secrets, external input and network requests carry risk?',
+    'Review error handling: which errors are swallowed, and where could the program continue with a wrong result?',
+    'Find concurrency and timing issues: races, timeouts, and whether the retries are right.',
+    'Write the 5 most important unit tests this code needs; explain what each one checks.',
+    'Performance: what can improve in redundant network calls, repeated work and memory use?',
+    'Readability: which functions should be split, which names mislead, which comments are missing?',
+    'Review configuration and environment variables: are the defaults safe, is validation missing?',
+    'Write a short step-by-step guide to how this code works for a new contributor.',
+    'Pick the three most valuable suggestions from your earlier answers and propose a concrete code change for each.',
+    'List and prioritise the technical debt that will make this code hard to maintain.',
+    'Find edge cases: how are empty input, very large input, network loss and unexpected replies handled?',
+  ],
+};
+const SYSTEM = {
+  tr: 'Sen deneyimli bir yazılım mühendisisin. Türkçe, kısa ve somut yanıt ver; dosya adı ve satır numarası belirt.',
+  en: 'You are an experienced software engineer. Answer briefly and concretely; cite file names and line numbers.',
+};
+
+/** This repository's reviewable source, numbered, as slices of about `size` characters; the slice rotates by day. */
+export function codeSlices(files, size) {
+  const slices = [];
+  let cur = '';
+  for (const f of files) {
+    const lines = readFileSync(f, 'utf8').split('\n');
+    let block = `### ${f}\n`;
+    lines.forEach((line, i) => { block += `${String(i + 1).padStart(4)} ${line}\n`; });
+    if (cur.length + block.length > size && cur) { slices.push(cur); cur = ''; }
+    cur += block.slice(0, size);
+  }
+  if (cur) slices.push(cur);
+  return slices;
+}
+
+/** The messages of a turn: the code with the first question and its answer, then the latest pairs that fit, then the question. */
+export function turnMessages({ system, code, first, pairs, question, historyBudget }) {
+  const head = [{ role: 'system', content: system }, { role: 'user', content: `${code}\n\n${first.question}` }];
+  if (first.answer) head.push({ role: 'assistant', content: first.answer });
+  const kept = [];
+  let used = 0;
+  for (let i = pairs.length - 1; i >= 0; i--) {
+    const cost = pairs[i].question.length + pairs[i].answer.length;
+    if (used + cost > historyBudget) break;
+    used += cost;
+    kept.unshift(pairs[i]);
+  }
+  const middle = kept.flatMap((p) => [{ role: 'user', content: p.question }, { role: 'assistant', content: p.answer }]);
+  return question === null ? head : [...head, ...middle, { role: 'user', content: question }];
+}
+
+/** The model identity a miner's signed info proof names, as the SDK takes it; null when incomplete. */
+export function identityFromProof(wire) {
+  const hash = (v) => (typeof v === 'string' && /^(0x)?[0-9a-fA-F]{64}$/.test(v) ? hexBytes(v) : null);
+  if (!wire || typeof wire !== 'object') return null;
+  const id = {
+    requestedSlug: wire.requested_slug, registryModel: wire.registry_model, registryVersion: wire.registry_version,
+    modelHash: hash(wire.model_hash), precision: wire.precision, decodePolicyHash: hash(wire.decode_policy_hash),
+    measuredRoot: hash(wire.measured_root), backendModelName: wire.backend_model_name,
+  };
+  const ok = id.modelHash && id.decodePolicyHash && id.measuredRoot && Number.isInteger(id.precision)
+    && [id.requestedSlug, id.registryModel, id.registryVersion].every((s) => typeof s === 'string' && s !== '')
+    && typeof id.backendModelName === 'string';
+  return ok ? id : null;
+}
+
+/**
+ * How much compute a channel on this miner can be expected to settle: min(rate, cap) G_n per block over the window
+ * less its tail, but no faster than one turn per `turnWallBlocks`. The window is as long as `budget` pays.
+ */
+export function planFor({ rate, cap, tariff, budget, turnGn, turnWallBlocks, maxBlocks, tailBlocks }) {
+  const allow = cap !== null && cap !== undefined && cap < rate ? cap : rate;
+  if (rate <= 0n || allow <= 0n || tariff <= 0n) return null;
+  const window = minBig(maxBlocks, budget / (rate * tariff));
+  if (window < minWindowBlocks) return null;
+  const usable = window - tailBlocks;
+  const perTurn = turnGn / allow > turnWallBlocks ? ceilDiv(turnGn, allow) : turnWallBlocks;
+  const turns = Number(usable / perTurn);
+  const gn = minBig(allow * usable, BigInt(turns) * turnGn);
+  return { window, escrow: rate * window * tariff, allow, turns, gn };
+}
+
+async function main() {
+  await cc.ready?.();
+  const signer = await loadSigner(env('FLOP_KEYSTORE', ''), process.env.FLOP_KEY_PASSWORD ?? '');
+  const files = execFileSync('git', ['ls-files', 'src', 'scripts', 'action.yml'], { encoding: 'utf8' })
+    .split('\n').filter((f) => /\.(mjs|js|yml)$/.test(f));
+  const day = new Date().toISOString().slice(0, 10);
+  const ledger = readLedger(ledgerFile, day);
+  log(`today's fee loss so far ${ledger.loss.toFixed(4)} FLOP (limit ${maxDailyLoss})${dry ? ' - dry run, nothing is bought' : ''}`);
+  if (!dry && ledger.loss >= maxDailyLoss - 1) { log('daily loss limit reached; not opening'); output('halted=1\nsessions=0'); return; }
+
+  // Model identity and this miner set's price from the gateway catalog; miners and endpoints from the directory.
+  const catalog = await cc.fetchCatalog(gateway, fetch);
+  const entry = catalog.find((m) => m.id === model);
+  if (!entry) throw new Error(`${model} is not in the gateway catalog`);
+  const modelHash = entry['x-flop'].model_hash;
+  const context = entry.context_length ?? 32768;
+  const rows = (await fetchOfferRows(directory, { modelHash, pages: 5 })).filter((r) => r.offer?.modelHash === modelHash && /^https:\/\//.test(r.endpoint ?? ''));
+  const miners = [...new Map(rows.map((r) => [r.offer.miner, r.endpoint])).entries()].slice(0, probeMiners);
+  log(`${miners.length} miners serve ${model} with an HTTPS endpoint`);
+
+  const health = await stableEndpoint(rpc, 30000);
+  if (!health.ok) { log(`no RPC endpoint is stable (${health.why}); not opening`); output('sessions=0'); return; }
+  const api = await ApiPromise.create({ provider: new WsProvider(health.endpoint), noInitWarn: true });
+  if ((await api.rpc.chain.getBlockHash(0)).toHex() !== TESTNET_GENESIS) throw new Error('RPC serves another chain');
+  const consts = api.consts.computeChannel;
+  const tariff = BigInt(consts.unconsentedReservationTariff.toString());
+  const maxBare = BigInt(consts.maxUnconsentedSessionBlocks.toString());
+  const turnBlocks = BigInt(turnTimeoutSeconds); // 1 s runtime blocks
+  const tailBlocks = turnBlocks + safetyBlocks + closeBlocks;
+  const balanceRaw = async () => BigInt(await freeBalance(api, signer.address));
+  const startRaw = await balanceRaw();
+  const multiplier = BigInt((await api.query.transactionPayment.nextFeeMultiplier()).toString());
+  log(`RPC ${new URL(health.endpoint).host}; balance ${rawToFlop(startRaw)} FLOP; fee multiplier ${Number(multiplier / 10n ** 16n) / 100}x (limit ${maxFeeMultiplier}x)`);
+  if (multiplier > maxFeeMultiplier * 10n ** 18n) { log('fees are above the limit; not opening'); output('sessions=0'); await api.disconnect(); return; }
+  const budget = minBig(maxEscrow, startRaw - feeReserve);
+  if (budget <= 0n) { log(`balance ${rawToFlop(startRaw)} FLOP leaves nothing above the fee reserve`); output('sessions=0'); await api.disconnect(); return; }
+
+  // The work one turn carries: the code slice (bytes / 3.3 tokens) plus history, and a full reply.
+  const slices = codeSlices(files, codeChars);
+  const code = slices[Math.floor(Date.now() / 86400000) % slices.length];
+  const promptTokens = BigInt(Math.ceil((code.length + historyChars + 800) / 3.3));
+  const gnPerToken = BigInt(entry['x-flop'].price_sources?.[0]?.gn_per_prompt_token ?? 30);
+  const attention = 819n; // qwen3-14b: 4 d_attn n_layer per million context steps
+  const c = BigInt(replyTokens);
+  const turnGn = gnPerToken * (promptTokens + c) + ceilDiv(attention * (promptTokens * promptTokens / 2n + c * promptTokens + c * c / 2n), 1000000n);
+  log(`code slice ${code.length} chars (${slices.length} slices); about ${promptTokens} prompt tokens, ${turnGn} G_n per turn`);
+
+  // Probe miners: a fresh signed proof (fast, ready, complete identity) and free capacity; plan each one.
+  const reader = await cc.createLongSessionRuntime({ api, endpoint: miners[0][1], miner: miners[0][0], turnTimeoutSeconds });
+  const plans = [];
+  for (const [miner, endpoint] of miners) {
+    const t0 = Date.now();
+    try {
+      const { proof } = await cc.requestSessionInfoProof(endpoint, fetch, AbortSignal.timeout(10000), 2);
+      const ms = Date.now() - t0;
+      const identity = identityFromProof(proof?.model_identity);
+      if (proof?.ready !== true || !identity || Buffer.from(identity.modelHash).toString('hex') !== modelHash.replace(/^0x/, '')) continue;
+      if (encodeAddress(hexBytes(proof.account_id), 42) !== encodeAddress(miner, 42)) continue;
+      const cap = await reader.capacity(miner);
+      if (!cap?.fits || !(cap.rate > 0n)) continue;
+      const plan = planFor({ rate: cap.rate, cap: cap.cap ?? null, tariff, budget, turnGn, turnWallBlocks: 30n, maxBlocks: minBig(maxWindowBlocks, maxBare), tailBlocks });
+      if (plan) plans.push({ miner, endpoint, ms, identity, enclaveKey: proof.enclave_key, ...plan });
+    } catch { /* silent or unready miner: skip */ }
+  }
+  plans.sort((a, b) => (b.gn > a.gn ? 1 : b.gn < a.gn ? -1 : a.ms - b.ms));
+  for (const p of plans.slice(0, 5)) log(`candidate ${p.miner.slice(0, 8)} ${new URL(p.endpoint).host} ${p.ms}ms rate ${p.allow} window ${p.window} escrow ${rawToFlop(p.escrow)} FLOP, about ${p.turns} turns, ${p.gn} G_n, ~${rawToFlop(p.gn * voucherPerGn)} voucher`);
+  if (!plans.length) { log(`no miner fits a channel of at most ${rawToFlop(budget)} FLOP`); output('sessions=0'); await api.disconnect(); return; }
+  const chosen = plans[0];
+
+  // One channel, journaled to disk so a later run can reconcile it.
+  mkdirSync(`${stateDir}/sessions`, { recursive: true });
+  const submitter = new cc.FlopChainSubmitter(api, signer, true);
+  const journal = new cc.FileSpendJournal(`${stateDir}/sessions`, TESTNET_GENESIS, submitter.payer, { payersRoot: `${stateDir}/payers` });
+  await journal.acquire();
+  let prior;
+  try { await journal.clearTerminal(); prior = BigInt(journal.budgetDebit()); } finally { await journal.release(); }
+  const price = (() => { try { return cc.directModelFromCatalog(entry, chosen.miner).price; } catch { return { prompt: { num: gnPerToken, scale: 1n }, completion: { num: gnPerToken, scale: 1n } }; } })();
+  const runtime = await cc.createLongSessionRuntime({ api, endpoint: chosen.endpoint, miner: chosen.miner, turnTimeoutSeconds });
+  let opens = 0;
+  const session = await cc.LongSession.open({
+    api, submitter, journal, miner: chosen.miner, endpoint: chosen.endpoint, modelIdentity: chosen.identity,
+    windowSeconds: Number(chosen.window), maxLockSeconds: Number(chosen.window) + 2,
+    maxTurns: Math.min(maxTurnsWanted, runtime.maxSettlementTurns), turnTimeoutSeconds,
+    maxChannelPlanck: maxEscrow, minChannelPlanck: chosen.escrow, topUpPlanck: 'required',
+    budgetPlanck: prior + maxEscrow, maxFeeMultiplierRaw: maxFeeMultiplier * 10n ** 18n,
+    worstCaseTurnGn: (envelope) => cc.worstCaseTurnGn(price, context, envelope),
+    enclaveKey: hexBytes(chosen.enclaveKey), runtime,
+    beforeSpend: async (kind) => {
+      if (dry) throw new Error('dry run: nothing is bought');
+      if (kind !== 'open' || opens > 0) throw new Error(`refusing ${kind}: one channel per run, no top-ups`);
+      const m = BigInt((await api.query.transactionPayment.nextFeeMultiplier()).toString());
+      if (m > maxFeeMultiplier * 10n ** 18n) throw new Error(`fees rose to ${Number(m / 10n ** 16n) / 100}x`);
+      opens++;
+    },
+  });
+  const structured = await (async () => {
+    try {
+      const at = await api.at(await api.rpc.chain.getFinalizedHead());
+      const arch = await at.query.modelRegistry.modelArchHashes(chosen.identity.modelHash);
+      return arch?.isSome === true && (await at.query.meteringVerifier.hybridProfiles(arch.unwrap()))?.isSome === true;
+    } catch { return false; }
+  })();
+  const version = structured ? cc.STRUCTURED_CHAT_TURN_VERSION : cc.CHAT_TURN_VERSION;
+  const envelope = (messages, max) => ({ version, model, messages, max_tokens: max });
+  const system = SYSTEM[language] ?? SYSTEM.en;
+  const questions = QUESTIONS[language] ?? QUESTIONS.en;
+  const warm = envelope([{ role: 'user', content: language === 'tr' ? 'Merhaba, hazır mısın? Tek kelimeyle yanıt ver.' : 'Hello, are you ready? Answer in one word.' }], 16);
+
+  if (dry) {
+    const quote = await session.previewTurn(warm);
+    log(`dry run: opening would call ${quote?.method} with ${quote ? rawToFlop(quote.amount) : '?'} FLOP escrow on ${chosen.miner}`);
+    const first = envelope(turnMessages({ system, code, first: { question: questions[0] }, pairs: [], question: null, historyBudget: historyChars }), replyTokens);
+    log(`dry run: a full turn is ${cc.encodeChatTurnEnvelope(first).length} bytes, worst case ${cc.worstCaseTurnGn(price, context, first)} G_n`);
+    await session.close().catch((e) => log(`close: ${e.message}`));
+    output('sessions=0');
+    await api.disconnect();
+    return;
+  }
+
+  // Turns: the warm-up opens the channel; then the code with question 1, then follow-ups on the same code.
+  let channelId = null;
+  let agg = 0n;
+  let turns = 0;
+  let lastGn = turnGn;
+  const pairs = [];
+  let first = { question: questions[0] };
+  const report = [];
+  const view = async () => (await runtime.channel(hexBytes(channelId)));
+  const allowOf = (ch) => (ch.snapshotCap === null || ch.currentCap === null ? 0n : minBig(ch.snapshotCap, ch.currentCap));
+  /** Waits until the channel could settle `gn` G_n; false when the window has no room for it. */
+  const waitFor = async (gn, forClose = false) => {
+    for (;;) {
+      const { block, channel: ch } = await view();
+      if (!ch || ch.state !== 'Open') return false;
+      const allow = allowOf(ch);
+      if (allow <= 0n) { log('the miner shows no live capacity; waiting'); await sleep(30000); continue; }
+      const end = ch.openedAt + ch.maxDuration;
+      const readyAt = ch.authoredOpenedAt + ceilDiv(gn, allow);
+      if (readyAt > end - (forClose ? 20n : closeBlocks)) return false;
+      if (!forClose && block > end - turnBlocks - safetyBlocks) return false;
+      if (block >= readyAt) return true;
+      await sleep(Math.min(60000, Number(readyAt - block) * 1200));
+    }
+  };
+  const send = async (k, env) => {
+    for (let tries = 1; ; tries++) {
+      try {
+        const r = await session.turn(env, { requestId: `${chosen.miner.slice(0, 8)}-${Date.now()}-${k}` });
+        channelId ??= r.channelId;
+        const gn = BigInt(r.receipt.gN);
+        agg += gn; turns++; lastGn = gn > lastGn ? gn : lastGn;
+        return cleanReply(new TextDecoder().decode(cc.decodeTextTurnOutput(r.receipt.output)));
+      } catch (err) {
+        if (!(err instanceof cc.MinerTurnRejectedError) || tries >= 5) throw err;
+        log(`miner did not take turn ${k} (${String(err.reason).slice(0, 100)}); retrying in 60 s`);
+        await sleep(60000);
+      }
+    }
+  };
+  let ended = 'turns done';
+  try {
+    log(`opening on ${chosen.miner} (${new URL(chosen.endpoint).host}): escrow ${rawToFlop(chosen.escrow)} FLOP, window ${chosen.window} blocks`);
+    const hello = await send(0, warm);
+    log(`channel ${channelId} open; warm-up reply: ${hello.slice(0, 60) || '-'}`);
+    output(`stuck=${channelId}`);
+    for (let k = 1; k < Math.min(maxTurnsWanted, runtime.maxSettlementTurns) - 1; k++) {
+      if (!(await waitFor(agg + lastGn))) { ended = 'window full'; break; }
+      const question = k === 1 ? null : questions[(k - 1) % questions.length];
+      const msgs = turnMessages({ system, code, first, pairs, question, historyBudget: historyChars });
+      const t0 = Date.now();
+      const answer = await send(k, envelope(msgs, replyTokens));
+      if (k === 1) first = { question: questions[0], answer }; else pairs.push({ question, answer });
+      report.push(`**${k === 1 ? questions[0] : question}**\n\n${answer}\n`);
+      log(`turn ${k}: ${lastGn} G_n max, total ${agg} G_n (~${rawToFlop(minBig(agg * voucherPerGn, chosen.escrow))} voucher), ${Math.round((Date.now() - t0) / 1000)} s`);
+    }
+  } catch (err) {
+    ended = `stopped: ${String(err.message).slice(0, 160)}`;
+    log(ended);
+  }
+  // The close settles only what the channel's pace allows by now, so wait for it first.
+  if (channelId) {
+    log(`waiting until the channel can settle ${agg} G_n`);
+    await waitFor(agg, true).catch(() => {});
+  }
+  let closed;
+  try { closed = await session.close(); log(`closed: debited ${rawToFlop(closed.debited)} FLOP; unresolved ${closed.unresolved.length}`); }
+  catch (err) {
+    log(`cooperative close failed (${String(err.message).slice(0, 160)}); reconciling`);
+    try { closed = await session.recover(); } catch (e) { log(`recover: ${e.message}`); }
+  }
+  await sleep(20000);
+  const endRaw = await balanceRaw().catch(() => startRaw);
+  const paidFlop = closed ? Number(rawToFlop(closed.debited)) : 0;
+  const loss = runLoss(Number(rawToFlop(startRaw)), Number(rawToFlop(endRaw)), paidFlop);
+  try { mkdirSync(dirname(ledgerFile), { recursive: true }); writeFileSync(ledgerFile, JSON.stringify({ day, loss: ledger.loss + loss })); } catch {}
+  const voucher = rawToFlop(minBig(agg * voucherPerGn, closed?.debited ?? 0n));
+  log(`done (${ended}): ${turns} turns, ${agg} G_n, about ${voucher} voucher; balance ${rawToFlop(startRaw)} -> ${rawToFlop(endRaw)} FLOP, fee loss ${loss.toFixed(4)} FLOP`);
+  output(`sessions=${turns > 1 ? 1 : 0}\nremaining=${rawToFlop(endRaw)}`);
+  summary(`## Multi-turn review on FLOP\n\n- miner \`${chosen.miner}\`\n- channel \`${channelId ?? '-'}\`\n- ${turns} turns, ${agg} G_n, about ${voucher} voucher\n- ${ended}\n\n${report.join('\n')}`);
+  await api.disconnect();
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main().then(() => process.exit(0)).catch((err) => {
+    console.error(`[long-spend] ${err.stack ?? err.message}`);
+    process.exit(1);
+  });
+}

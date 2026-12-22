@@ -1,0 +1,71 @@
+# Multi-turn paid review: one channel, many turns (scripts/long-spend.mjs).
+# A dry run verifies the miner and model and quotes the open, buying nothing.
+name: Multi-turn review
+on:
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Open a real channel (otherwise a dry run that buys nothing)
+        type: boolean
+        default: false
+      max_escrow:
+        description: The most one channel may lock, in FLOP
+        type: string
+        default: '1.5'
+      window_blocks:
+        description: Channel window in runtime blocks (about 1.75 s each)
+        type: string
+        default: '2400'
+permissions:
+  contents: read
+concurrency:
+  # A live run shares the wallet lock with the hourly spender; a dry run needs none.
+  group: ${{ inputs.live && 'flop-wallet' || format('long-dry-{0}', github.run_id) }}
+  cancel-in-progress: false
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      FLOP_KEYSTORE: ${{ secrets.FLOP_KEYSTORE }}
+      FLOP_KEY_PASSWORD: ${{ secrets.FLOP_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22', cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - name: Today's date
+        id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - name: Load today's fee-loss ledger
+        uses: actions/cache/restore@v4
+        with:
+          path: .flop-loss
+          key: flop-loss-${{ steps.day.outputs.day }}-${{ github.run_id }}
+          restore-keys: flop-loss-${{ steps.day.outputs.day }}-
+      - name: Load the session journal
+        uses: actions/cache/restore@v4
+        with:
+          path: .flop-long
+          key: flop-long-${{ github.run_id }}
+          restore-keys: flop-long-
+      - name: Multi-turn review
+        id: spend
+        timeout-minutes: 150
+        env:
+          LONG_DRY: ${{ !inputs.live && '1' || '' }}
+          LONG_MAX_ESCROW_FLOP: ${{ inputs.max_escrow }}
+          LONG_WINDOW_BLOCKS: ${{ inputs.window_blocks }}
+        run: node scripts/long-spend.mjs
+      - name: Save today's fee-loss ledger
+        if: always() && inputs.live && hashFiles('.flop-loss/ledger.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .flop-loss
+          key: flop-loss-${{ steps.day.outputs.day }}-${{ github.run_id }}
+      - name: Save the session journal
+        if: always() && inputs.live && hashFiles('.flop-long/**') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .flop-long
+          key: flop-long-${{ github.run_id }}

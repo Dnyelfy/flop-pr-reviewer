@@ -1,0 +1,39 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { identityFromProof, planFor, turnMessages } from '../scripts/long-spend.mjs';
+
+const H = 'ab'.repeat(32);
+
+test('identityFromProof takes a complete proof identity and refuses a partial one', () => {
+  const wire = { requested_slug: 'qwen/qwen3-14b', registry_model: 'Qwen/Qwen3-14B', registry_version: '1', model_hash: H, precision: 2, decode_policy_hash: H, measured_root: H, backend_model_name: 'Qwen/Qwen3-14B' };
+  const id = identityFromProof(wire);
+  assert.equal(id.requestedSlug, 'qwen/qwen3-14b');
+  assert.equal(id.modelHash.length, 32);
+  assert.equal(identityFromProof({ ...wire, measured_root: 'x' }), null);
+  assert.equal(identityFromProof(undefined), null);
+});
+
+test('planFor pays rate x window x tariff and settles no more than the pace allows', () => {
+  const p = planFor({ rate: 6500n, cap: null, tariff: 41335978835n, budget: 15n * 10n ** 17n, turnGn: 630000n, turnWallBlocks: 30n, maxBlocks: 2400n, tailBlocks: 440n });
+  assert.equal(p.window, 2400n);
+  assert.equal(p.escrow, 6500n * 2400n * 41335978835n);
+  assert.ok(p.escrow <= 15n * 10n ** 17n);
+  assert.ok(p.gn <= 6500n * (2400n - 440n));
+  assert.ok(p.turns > 10);
+  // A budget too small for the shortest window is no plan.
+  assert.equal(planFor({ rate: 20000n, cap: null, tariff: 41335978835n, budget: 10n ** 17n, turnGn: 630000n, turnWallBlocks: 30n, maxBlocks: 2400n, tailBlocks: 440n }), null);
+  // A live cap below the rate limits the pace.
+  const capped = planFor({ rate: 6500n, cap: 1000n, tariff: 41335978835n, budget: 15n * 10n ** 17n, turnGn: 630000n, turnWallBlocks: 30n, maxBlocks: 2400n, tailBlocks: 440n });
+  assert.equal(capped.allow, 1000n);
+  assert.ok(capped.gn <= 1000n * (2400n - 440n));
+});
+
+test('turnMessages keeps the code and first answer, then the latest pairs that fit', () => {
+  const pairs = [{ question: 'q1', answer: 'a'.repeat(50) }, { question: 'q2', answer: 'b'.repeat(50) }, { question: 'q3', answer: 'c' }];
+  const m = turnMessages({ system: 'S', code: 'CODE', first: { question: 'Q0', answer: 'A0' }, pairs, question: 'next', historyBudget: 60 });
+  assert.equal(m[0].content, 'S');
+  assert.match(m[1].content, /^CODE\n\nQ0$/);
+  assert.equal(m[2].content, 'A0');
+  assert.deepEqual(m.slice(3).map((x) => x.content), ['q2', 'b'.repeat(50), 'q3', 'c', 'next']);
+  assert.equal(turnMessages({ system: 'S', code: 'C', first: { question: 'Q0' }, pairs: [], question: null, historyBudget: 0 }).length, 2);
+});
