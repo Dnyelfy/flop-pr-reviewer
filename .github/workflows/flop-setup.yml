@@ -27,7 +27,7 @@ on:
         type: string
         default: ''
       trial:
-        description: One careful session at up to 100x fees (smallest offer, stops after one try, no chain)
+        description: Up to two sessions at up to 100x fees (smallest offers, stops after two failed channels, no chain)
         type: boolean
         default: false
 permissions:
@@ -87,12 +87,12 @@ jobs:
         # A trial run tries a single session at up to 100x fees and stops after one channel either way.
         env:
           MAX_FEE_MULTIPLIER: ${{ inputs.trial && '100' || '' }}
-          MAX_SESSIONS: ${{ inputs.trial && '1' || '' }}
-          MAX_FAILED_CHANNELS: ${{ inputs.trial && '1' || '' }}
-          MAX_DAILY_LOSS_FLOP: ${{ inputs.trial && '2' || '' }}
+          MAX_SESSIONS: ${{ inputs.trial && '2' || '' }}
+          MAX_FAILED_CHANNELS: ${{ inputs.trial && '2' || '' }}
+          MAX_DAILY_LOSS_FLOP: ${{ inputs.trial && '4' || '' }}
           MAX_FLOP: ${{ inputs.trial && '0.5' || '' }}
           FEE_RESERVE_FLOP: ${{ inputs.trial && '1.5' || '' }}
-          SPEND_BUDGET_MINUTES: ${{ inputs.trial && '60' || '' }}
+          SPEND_BUDGET_MINUTES: ${{ inputs.trial && '100' || '' }}
         run: node scripts/daily-spend.mjs
       - name: Save today's fee-loss ledger
         if: always() && hashFiles('.flop-loss/ledger.json') != ''
