@@ -56,6 +56,10 @@ const codeChars = Number(env('LONG_CODE_CHARS', '42000'));
 const historyChars = Number(env('LONG_HISTORY_CHARS', '9000'));
 const probeMiners = Number(env('LONG_PROBE_MINERS', '40'));
 const voucherPerGn = 20000000000n; // 2e-8 FLOP per G_n (testnet voucher price)
+// Registry hash and context of models whose catalog entry may be missing for a moment (read 22 Dec 2026).
+const KNOWN_MODELS = {
+  'qwen/qwen3-14b': { hash: '0x4f8fcb1427199f8eaeaab751b6df123366a5792d021a695223c2c78e9e2634ce', context: 40960 },
+};
 
 const QUESTIONS = {
   tr: [
@@ -171,9 +175,12 @@ async function main() {
     if (i) { log(`${model} not in the gateway catalog yet; asking again in 20 s`); await sleep(20000); }
     entry = (await cc.fetchCatalog(gateway, fetch).catch(() => [])).find((m) => m.id === model);
   }
-  if (!entry) throw new Error(`${model} is not in the gateway catalog`);
-  const modelHash = entry['x-flop'].model_hash;
-  const context = entry.context_length ?? 32768;
+  // Without the catalog the model's registry hash is enough: the miner's signed proof names its full identity and
+  // the SDK checks that against the chain's model registry before anything is bought.
+  if (!entry) log(`the gateway catalog lists no ${model} now; using its registry hash and the miner's signed identity`);
+  const modelHash = entry?.['x-flop']?.model_hash ?? env('FLOP_MODEL_HASH', KNOWN_MODELS[model]?.hash ?? '');
+  if (!modelHash) throw new Error(`no registry hash known for ${model}`);
+  const context = entry?.context_length ?? KNOWN_MODELS[model]?.context ?? 32768;
   const rows = (await fetchOfferRows(directory, { modelHash, pages: 5 })).filter((r) => r.offer?.modelHash === modelHash && /^https:\/\//.test(r.endpoint ?? ''));
   const miners = [...new Map(rows.map((r) => [r.offer.miner, r.endpoint])).entries()].slice(0, probeMiners);
   log(`${miners.length} miners serve ${model} with an HTTPS endpoint`);
@@ -199,7 +206,7 @@ async function main() {
   const slices = codeSlices(files, codeChars);
   const code = slices[Math.floor(Date.now() / 86400000) % slices.length];
   const promptTokens = BigInt(Math.ceil((code.length + historyChars + 800) / 3.3));
-  const gnPerToken = BigInt(entry['x-flop'].price_sources?.[0]?.gn_per_prompt_token ?? 30);
+  const gnPerToken = BigInt(entry?.['x-flop']?.price_sources?.[0]?.gn_per_prompt_token ?? 30);
   const attention = 819n; // qwen3-14b: 4 d_attn n_layer per million context steps
   const c = BigInt(replyTokens);
   const turnGn = gnPerToken * (promptTokens + c) + ceilDiv(attention * (promptTokens * promptTokens / 2n + c * promptTokens + c * c / 2n), 1000000n);
@@ -234,11 +241,18 @@ async function main() {
   let prior;
   try { await journal.clearTerminal(); prior = BigInt(journal.budgetDebit()); } finally { await journal.release(); }
   let opens = 0;
+  // The SDK's worst case counts tokens only; the miner's meter adds attention over the context, so add it too
+  // (taking the request's bytes as its prompt tokens, an over-count).
+  const worstGn = (p, envelope) => {
+    const tokens = BigInt(Math.min(context, cc.encodeChatTurnEnvelope(envelope).length));
+    const out = BigInt(envelope.max_tokens ?? 0);
+    return cc.worstCaseTurnGn(p, context, envelope) + ceilDiv(attention * (tokens * tokens / 2n + out * tokens + out * out / 2n), 1000000n);
+  };
   // Verifying a miner buys nothing; one that turned unready since the probe is skipped for the next.
   let chosen, price, runtime, session;
   for (const plan of plans.slice(0, 6)) {
     try {
-      price = (() => { try { return cc.directModelFromCatalog(entry, plan.miner).price; } catch { return { prompt: { num: gnPerToken, scale: 1n }, completion: { num: gnPerToken, scale: 1n } }; } })();
+      price = (() => { try { if (!entry) throw new Error('no catalog'); return cc.directModelFromCatalog(entry, plan.miner).price; } catch { return { prompt: { num: gnPerToken, scale: 1n }, completion: { num: gnPerToken, scale: 1n } }; } })();
       runtime = await cc.createLongSessionRuntime({ api, endpoint: plan.endpoint, miner: plan.miner, turnTimeoutSeconds });
       session = await cc.LongSession.open({
         api, submitter, journal, miner: plan.miner, endpoint: plan.endpoint, modelIdentity: plan.identity,
@@ -246,7 +260,7 @@ async function main() {
         maxTurns: Math.min(maxTurnsWanted, runtime.maxSettlementTurns), turnTimeoutSeconds,
         maxChannelPlanck: maxEscrow, minChannelPlanck: plan.escrow, topUpPlanck: 'required',
         budgetPlanck: prior + maxEscrow, maxFeeMultiplierRaw: maxFeeMultiplier * 10n ** 18n,
-        worstCaseTurnGn: (envelope) => cc.worstCaseTurnGn(price, context, envelope),
+        worstCaseTurnGn: (envelope) => worstGn(price, envelope),
         enclaveKey: hexBytes(plan.enclaveKey), runtime,
         beforeSpend: async (kind) => {
           if (dry) throw new Error('dry run: nothing is bought');
@@ -281,7 +295,7 @@ async function main() {
     const quote = await session.previewTurn(warm);
     log(`dry run: opening would call ${quote?.method} with ${quote ? rawToFlop(quote.amount) : '?'} FLOP escrow on ${chosen.miner}`);
     const first = envelope(turnMessages({ system, code, first: { question: questions[0] }, pairs: [], question: null, historyBudget: historyChars }), replyTokens);
-    log(`dry run: a full turn is ${cc.encodeChatTurnEnvelope(first).length} bytes, worst case ${cc.worstCaseTurnGn(price, context, first)} G_n`);
+    log(`dry run: a full turn is ${cc.encodeChatTurnEnvelope(first).length} bytes, worst case ${worstGn(price, first)} G_n`);
     await session.close().catch((e) => log(`close: ${e.message}`));
     output('sessions=0');
     await api.disconnect();
