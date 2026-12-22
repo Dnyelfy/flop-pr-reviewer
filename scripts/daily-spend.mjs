@@ -200,7 +200,7 @@ async function main() {
     try { candidates = await candidatesFor(own, modelHash, budget); } catch (err) { failures++; log(`offer directory: ${err.message}`); continue; }
     if (!candidates.length) { failures++; log(`no signed ${model} offer within ${rawToFlop(budget !== undefined && budget < maxFlop ? budget : maxFlop)} FLOP`); continue; }
     try {
-      const out = await reviewOnFlop({ maxFeeMultiplier, rpc, client: await rpcClient.get(), signer, candidates, model, messages, feeReserve, maxTokens: Number(env('MAX_TOKENS', '1200')), log });
+      const out = await reviewOnFlop({ maxFeeMultiplier, rpc, client: await rpcClient.get(), signer, candidates, model, messages, feeReserve, maxTokens: Number(env('MAX_TOKENS', '2048')), log });
       done++; failures = 0; paid += Number(out.paidFlop ?? 0);
       log(`session ${done}: ${c.label.slice(0, 120)} paid ${out.paidFlop ?? '?'} FLOP to ${out.miner}, channel ${out.channelId}`);
       summary(`| ${done} | \`${c.label.slice(0, 80)}\` | \`${String(out.miner).slice(0, 10)}…\` | ${out.paidFlop ?? '?'} |`);
