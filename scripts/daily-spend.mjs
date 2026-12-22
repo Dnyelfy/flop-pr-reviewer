@@ -10,7 +10,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path';
 import { encodeAddress } from '@polkadot/util-crypto';
 import { buildMessages, cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
-import { freeBalance, loadSigner, reviewOnFlop, sharedClient } from '../src/flop.mjs';
+import { freeBalance, loadSigner, reviewOnFlop, rpcStable, sharedClient } from '../src/flop.mjs';
 import { recoverChannel } from '../src/recover.mjs';
 import { candidatesFromRows, fetchOfferRows, modelHashOf } from '../src/discover.mjs';
 
@@ -211,6 +211,11 @@ async function main() {
     if (budget !== undefined && budget <= 0n) { log('wallet balance is below the fee reserve; done for now'); break; }
     try { candidates = await candidatesFor(own, modelHash, budget); } catch (err) { failures++; log(`offer directory: ${err.message}`); continue; }
     if (!candidates.length) { failures++; log(`no signed ${model} offer within ${rawToFlop(budget !== undefined && budget < maxFlop ? budget : maxFlop)} FLOP`); continue; }
+    // Open only while the RPC socket holds; a drop mid-session lost every open fee on 22 Dec.
+    const health = await rpcStable(rpc, Number(env('RPC_CHECK_SECONDS', '45')) * 1000);
+    if (!health.ok) { failures++; log(`RPC socket not stable (${health.why}); not opening, waiting 2 minutes`); await new Promise((r) => setTimeout(r, 120000)); continue; }
+    log(`RPC socket stable (${health.blocks} new blocks); opening with a fresh connection`);
+    await rpcClient.reset();
     try {
       const out = await reviewOnFlop({ maxFeeMultiplier, rpc, client: await rpcClient.get(), signer, candidates, model, messages, feeReserve, maxTokens: Number(env('MAX_TOKENS', '2048')), log });
       done++; failures = 0; paid += Number(out.paidFlop ?? 0);

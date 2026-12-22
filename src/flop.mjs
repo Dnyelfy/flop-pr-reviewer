@@ -56,8 +56,36 @@ export function sharedClient(rpc, signer, log = () => {}) {
         }
       }
     },
+    /** Drop the current connection, so the next get() starts a fresh one. */
+    async reset() { if (client) await client.disconnect().catch(() => {}); client = undefined; },
     async close() { if (client) await client.disconnect().catch(() => {}); },
   };
+}
+
+/**
+ * Whether the RPC WebSocket stays up for `ms`: a separate connection that must not drop and must see
+ * new blocks. A session needs the socket for minutes; when it drops mid-session the open fee is lost.
+ */
+export async function rpcStable(rpc, ms = 45000) {
+  const { WsProvider } = await import('@polkadot/api');
+  const p = new WsProvider(rpc, false);
+  let dropped = false;
+  p.on('disconnected', () => { dropped = true; });
+  p.on('error', () => { dropped = true; });
+  try {
+    const up = new Promise((res) => p.on('connected', res));
+    await p.connect();
+    await Promise.race([up, new Promise((_, rej) => setTimeout(() => rej(new Error('connect timeout')), 15000))]);
+    dropped = false;
+    const first = parseInt((await p.send('chain_getHeader', [])).number, 16);
+    const end = Date.now() + ms;
+    while (Date.now() < end && !dropped) await new Promise((r) => setTimeout(r, 5000));
+    if (dropped) return { ok: false, why: 'socket dropped' };
+    const last = parseInt((await p.send('chain_getHeader', [])).number, 16);
+    return last > first ? { ok: true, blocks: last - first } : { ok: false, why: 'no new blocks' };
+  } catch (err) {
+    return { ok: false, why: err.message };
+  } finally { await p.disconnect().catch(() => {}); }
 }
 
 export async function loadSigner(keystoreJson, password) {
