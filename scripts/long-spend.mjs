@@ -165,8 +165,12 @@ async function main() {
   if (!dry && ledger.loss >= maxDailyLoss - 1) { log('daily loss limit reached; not opening'); output('halted=1\nsessions=0'); return; }
 
   // Model identity and this miner set's price from the gateway catalog; miners and endpoints from the directory.
-  const catalog = await cc.fetchCatalog(gateway, fetch);
-  const entry = catalog.find((m) => m.id === model);
+  // The live catalog sometimes answers slowly or without a model for a moment: ask up to four times.
+  let entry;
+  for (let i = 0; i < 4 && !entry; i++) {
+    if (i) { log(`${model} not in the gateway catalog yet; asking again in 20 s`); await sleep(20000); }
+    entry = (await cc.fetchCatalog(gateway, fetch).catch(() => [])).find((m) => m.id === model);
+  }
   if (!entry) throw new Error(`${model} is not in the gateway catalog`);
   const modelHash = entry['x-flop'].model_hash;
   const context = entry.context_length ?? 32768;
