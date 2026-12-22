@@ -20,7 +20,7 @@ const summary = (s) => { if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(pro
 
 const model = env('FLOP_MODEL', 'qwen/qwen3-14b');
 const language = env('REVIEW_LANGUAGE', 'tr');
-const maxFlop = flopToRaw(env('MAX_FLOP', '5'));
+const maxFlop = flopToRaw(env('MAX_FLOP', '0.6'));
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
 // Testnet fees spike under load (the runtime caps the multiplier at 100x). On 14 Dec, at 100x, chained runs
 // opened 7 channels that no miner served and burned about 18 FLOP in fees with no payment, and fees earn no
