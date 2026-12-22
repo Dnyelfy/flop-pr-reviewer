@@ -34,6 +34,14 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '22', cache: npm }
       - run: npm ci --no-audit --no-fund
+      - name: Claim faucet
+        # Queued agent claim; a refused or busy claim costs nothing.
+        if: inputs.live
+        continue-on-error: true
+        timeout-minutes: 25
+        run: node scripts/faucet-claim.mjs
+        env:
+          FAUCET_WAIT_MINUTES: '6'
       - name: Today's date
         id: day
         run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
