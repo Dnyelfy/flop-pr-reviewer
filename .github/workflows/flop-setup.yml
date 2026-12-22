@@ -26,6 +26,10 @@ on:
         description: Channel id to refund (a force-open the miner never acknowledged)
         type: string
         default: ''
+      max_daily_loss:
+        description: Override today's fee-loss cap in FLOP (empty keeps the default)
+        type: string
+        default: ''
       trial:
         description: Up to two sessions at up to 100x fees (smallest offers, stops after two failed channels, no chain)
         type: boolean
@@ -89,7 +93,7 @@ jobs:
           MAX_FEE_MULTIPLIER: ${{ inputs.trial && '100' || '' }}
           MAX_SESSIONS: ${{ inputs.trial && '2' || '' }}
           MAX_FAILED_CHANNELS: ${{ inputs.trial && '2' || '' }}
-          MAX_DAILY_LOSS_FLOP: ${{ inputs.trial && '4' || '' }}
+          MAX_DAILY_LOSS_FLOP: ${{ inputs.trial && '4' || inputs.max_daily_loss }}
           MAX_FLOP: ${{ inputs.trial && '0.5' || '' }}
           FEE_RESERVE_FLOP: ${{ inputs.trial && '1.5' || '' }}
           SPEND_BUDGET_MINUTES: ${{ inputs.trial && '100' || '' }}
