@@ -221,8 +221,6 @@ async function main() {
   plans.sort((a, b) => (b.gn > a.gn ? 1 : b.gn < a.gn ? -1 : a.ms - b.ms));
   for (const p of plans.slice(0, 5)) log(`candidate ${p.miner.slice(0, 8)} ${new URL(p.endpoint).host} ${p.ms}ms rate ${p.allow} window ${p.window} escrow ${rawToFlop(p.escrow)} FLOP, about ${p.turns} turns, ${p.gn} G_n, ~${rawToFlop(p.gn * voucherPerGn)} voucher`);
   if (!plans.length) { log(`no miner fits a channel of at most ${rawToFlop(budget)} FLOP`); output('sessions=0'); await api.disconnect(); return; }
-  const chosen = plans[0];
-
   // One channel, journaled to disk so a later run can reconcile it.
   // The SDK journal refuses directories that group or others can read.
   for (const d of [stateDir, `${stateDir}/sessions`, `${stateDir}/payers`]) { mkdirSync(d, { recursive: true, mode: 0o700 }); chmodSync(d, 0o700); }
@@ -231,25 +229,37 @@ async function main() {
   await journal.acquire();
   let prior;
   try { await journal.clearTerminal(); prior = BigInt(journal.budgetDebit()); } finally { await journal.release(); }
-  const price = (() => { try { return cc.directModelFromCatalog(entry, chosen.miner).price; } catch { return { prompt: { num: gnPerToken, scale: 1n }, completion: { num: gnPerToken, scale: 1n } }; } })();
-  const runtime = await cc.createLongSessionRuntime({ api, endpoint: chosen.endpoint, miner: chosen.miner, turnTimeoutSeconds });
   let opens = 0;
-  const session = await cc.LongSession.open({
-    api, submitter, journal, miner: chosen.miner, endpoint: chosen.endpoint, modelIdentity: chosen.identity,
-    windowSeconds: Number(chosen.window), maxLockSeconds: Number(chosen.window) + 2,
-    maxTurns: Math.min(maxTurnsWanted, runtime.maxSettlementTurns), turnTimeoutSeconds,
-    maxChannelPlanck: maxEscrow, minChannelPlanck: chosen.escrow, topUpPlanck: 'required',
-    budgetPlanck: prior + maxEscrow, maxFeeMultiplierRaw: maxFeeMultiplier * 10n ** 18n,
-    worstCaseTurnGn: (envelope) => cc.worstCaseTurnGn(price, context, envelope),
-    enclaveKey: hexBytes(chosen.enclaveKey), runtime,
-    beforeSpend: async (kind) => {
-      if (dry) throw new Error('dry run: nothing is bought');
-      if (kind !== 'open' || opens > 0) throw new Error(`refusing ${kind}: one channel per run, no top-ups`);
-      const m = BigInt((await api.query.transactionPayment.nextFeeMultiplier()).toString());
-      if (m > maxFeeMultiplier * 10n ** 18n) throw new Error(`fees rose to ${Number(m / 10n ** 16n) / 100}x`);
-      opens++;
-    },
-  });
+  // Verifying a miner buys nothing; one that turned unready since the probe is skipped for the next.
+  let chosen, price, runtime, session;
+  for (const plan of plans.slice(0, 6)) {
+    try {
+      price = (() => { try { return cc.directModelFromCatalog(entry, plan.miner).price; } catch { return { prompt: { num: gnPerToken, scale: 1n }, completion: { num: gnPerToken, scale: 1n } }; } })();
+      runtime = await cc.createLongSessionRuntime({ api, endpoint: plan.endpoint, miner: plan.miner, turnTimeoutSeconds });
+      session = await cc.LongSession.open({
+        api, submitter, journal, miner: plan.miner, endpoint: plan.endpoint, modelIdentity: plan.identity,
+        windowSeconds: Number(plan.window), maxLockSeconds: Number(plan.window) + 2,
+        maxTurns: Math.min(maxTurnsWanted, runtime.maxSettlementTurns), turnTimeoutSeconds,
+        maxChannelPlanck: maxEscrow, minChannelPlanck: plan.escrow, topUpPlanck: 'required',
+        budgetPlanck: prior + maxEscrow, maxFeeMultiplierRaw: maxFeeMultiplier * 10n ** 18n,
+        worstCaseTurnGn: (envelope) => cc.worstCaseTurnGn(price, context, envelope),
+        enclaveKey: hexBytes(plan.enclaveKey), runtime,
+        beforeSpend: async (kind) => {
+          if (dry) throw new Error('dry run: nothing is bought');
+          if (kind !== 'open' || opens > 0) throw new Error(`refusing ${kind}: one channel per run, no top-ups`);
+          const m = BigInt((await api.query.transactionPayment.nextFeeMultiplier()).toString());
+          if (m > maxFeeMultiplier * 10n ** 18n) throw new Error(`fees rose to ${Number(m / 10n ** 16n) / 100}x`);
+          opens++;
+        },
+      });
+      chosen = plan;
+      break;
+    } catch (err) {
+      log(`skipping ${plan.miner.slice(0, 8)} (${new URL(plan.endpoint).host}): ${String(err.message).slice(0, 120)}`);
+    }
+  }
+  if (!chosen) { log('no candidate miner verified; nothing was bought'); output('sessions=0'); await api.disconnect(); return; }
+  log(`verified ${chosen.miner} (${new URL(chosen.endpoint).host})`);
   const structured = await (async () => {
     try {
       const at = await api.at(await api.rpc.chain.getFinalizedHead());
