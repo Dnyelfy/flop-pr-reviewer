@@ -45,7 +45,7 @@ export async function fetchOfferRows(indexerUrl, { modelHash, minExpiry, pages =
     const params = new URLSearchParams({ limit: '100', offset: String(page * 100) });
     if (modelHash) params.set('model', modelHash);
     if (minExpiry) params.set('minExpiry', String(minExpiry));
-    const res = await fetch(`${indexerUrl.replace(/\/$/, '')}/api/session-offers?${params}`, { signal: AbortSignal.timeout(15_000) });
+    const res = await fetch(`${indexerUrl.replace(/\/$/, '')}/api/session-offers?${params}`, { signal: AbortSignal.timeout(30_000) });
     if (!res.ok) throw new Error(`offer feed ${indexerUrl} HTTP ${res.status}`);
     const body = await res.json();
     if (!Array.isArray(body?.data)) throw new Error(`offer feed ${indexerUrl} has no data array`);
@@ -57,7 +57,7 @@ export async function fetchOfferRows(indexerUrl, { modelHash, minExpiry, pages =
 
 /** The model's registered hash from the gateway catalog. */
 export async function modelHashOf(gatewayUrl, model) {
-  const res = await fetch(`${gatewayUrl.replace(/\/$/, '')}/models`, { signal: AbortSignal.timeout(15_000) });
+  const res = await fetch(`${gatewayUrl.replace(/\/$/, '')}/models`, { signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw new Error(`model catalog HTTP ${res.status}`);
   const entry = (await res.json()).data?.find((m) => m.id === model);
   if (!entry) throw new Error(`model ${model} is not in the testnet catalog`);
@@ -70,7 +70,7 @@ export async function modelHashOf(gatewayUrl, model) {
  */
 export async function pickMiner(pickUrl, model, flop) {
   const url = `${pickUrl}?${new URLSearchParams({ model, flop: String(flop) })}`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || typeof body.miner !== 'string' || typeof body.endpoint !== 'string' || !/^https:\/\//.test(body.endpoint)) {
     throw new Error(`pick ${res.status}: ${body.message || body.note || 'no miner offered'}`);

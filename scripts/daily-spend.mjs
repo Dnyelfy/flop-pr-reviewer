@@ -153,7 +153,12 @@ async function main() {
   const files = execFileSync('git', ['ls-files', 'src', 'scripts', 'test', 'action.yml', '.github/workflows'], { encoding: 'utf8' })
     .split('\n').filter((f) => /\.(mjs|js|yml)$/.test(f));
   const queue = pack(chunks(files, 6000, Math.floor(Date.now() / 86400000)), chunkChars);
-  const modelHash = await resolveModelHash(env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network/v1'), await fetchOfferRows(meshUrl, { pages: 5 }));
+  // The offer feed and the gateway catalog are sometimes slow; retry them before giving up the run.
+  let modelHash;
+  for (let i = 1; ; i++) {
+    try { modelHash = await resolveModelHash(env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network/v1'), await fetchOfferRows(meshUrl, { pages: 5 })); break; }
+    catch (err) { if (i >= 4) throw err; log(`model lookup failed (${err.message}); retrying in ${30 * i}s`); await new Promise((r) => setTimeout(r, 30000 * i)); }
+  }
 
   summary(`## Daily FLOP spend (${model})\n\n| # | code | miner | paid FLOP |\n|---|---|---|---|`);
   let done = 0, failures = 0, paid = 0, failedChannels = 0, chainRefusals = 0;
