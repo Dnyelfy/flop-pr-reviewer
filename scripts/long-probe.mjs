@@ -12,7 +12,7 @@ const log = (m) => console.log(`[long-probe] ${m}`);
 const show = (v) => JSON.stringify(v, (k, x) => (typeof x === 'bigint' ? x.toString() : x instanceof Uint8Array ? `0x${Buffer.from(x).toString('hex')}` : x));
 
 await cc.ready?.();
-const catalog = await cc.fetchCatalog('https://gateway.testnet.flop.network/v1', fetch);
+const catalog = await cc.fetchCatalog('https://gateway.testnet.flop.network', fetch);
 const entry = catalog.find((m) => m.id === model);
 if (!entry) throw new Error(`${model} not in catalog`);
 const hash = entry['x-flop'].model_hash;
