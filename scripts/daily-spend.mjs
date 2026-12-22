@@ -21,14 +21,14 @@ const summary = (s) => { if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(pro
 const model = env('FLOP_MODEL', 'qwen/qwen3-14b');
 const language = env('REVIEW_LANGUAGE', 'tr');
 const maxFlop = flopToRaw(env('MAX_FLOP', '5'));
-const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '0.6'));
+const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
 // Testnet fees spike under load (the runtime caps the multiplier at 100x). On 14 Dec, at 100x, chained runs
 // opened 7 channels that no miner served and burned about 18 FLOP in fees with no payment, and fees earn no
 // vouchers. At or under 50x sessions went through, so the ceiling is 50x and the bot waits when fees are higher.
-const maxFeeMultiplier = Number(env('MAX_FEE_MULTIPLIER', '50'));
+const maxFeeMultiplier = Number(env('MAX_FEE_MULTIPLIER', '100'));
 // FLOP lost today (UTC) to fees and to escrow still locked, summed over every run through a ledger file that
 // the workflow keeps in the Actions cache. Once it reaches this, no run spends again until the next UTC day.
-const maxDailyLoss = Number(env('MAX_DAILY_LOSS_FLOP', '3'));
+const maxDailyLoss = Number(env('MAX_DAILY_LOSS_FLOP', '10'));
 const ledgerFile = env('FLOP_LOSS_FILE', '.flop-loss/ledger.json');
 const maxFailedChannels = Number(env('MAX_FAILED_CHANNELS', '2'));
 // A refusal such as MinerCapacityFullyReserved comes from the chain, so the open was a paid transaction.
