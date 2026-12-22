@@ -3,6 +3,7 @@
 //   RECOVER_CHANNEL="0x… 0x…" FLOP_KEYSTORE=… node scripts/recover-channel.mjs
 // Waits up to RECOVER_WAIT_MINUTES (default 35) for each channel's deadline, then sends
 // expireForceOpen (unacknowledged force-open) or timeout (abandoned open channel).
+import '../src/ua.mjs';
 import { appendFileSync } from 'node:fs';
 import { loadSigner } from '../src/flop.mjs';
 import { recoverChannel } from '../src/recover.mjs';

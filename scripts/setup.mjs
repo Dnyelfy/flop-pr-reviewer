@@ -2,6 +2,7 @@
 // Read-only check of the agent wallet and the testnet, for the "FLOP setup" workflow.
 // Prints: DID, address, balance, and the miners that currently publish offers.
 // Never prints the seed or the keystore.
+import '../src/ua.mjs';
 import { appendFileSync } from 'node:fs';
 import { base58Encode, encodeAddress } from '@polkadot/util-crypto';
 import { FlopClient } from '@flop-labs/sdk';

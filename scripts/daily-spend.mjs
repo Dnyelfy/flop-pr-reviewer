@@ -5,6 +5,7 @@
 // longer fund the cheapest offer, after MAX_SESSIONS, or after repeated failures. A failure
 // after a channel was opened stops the run and reports the channel for recovery.
 //   FLOP_KEYSTORE=… node scripts/daily-spend.mjs
+import '../src/ua.mjs';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';

@@ -3,6 +3,7 @@
 // faucet's queued mode: POST /v1/testnet/agent-claims with "async": true, then poll its status.
 // The signed text is the SDK's d10AgentClaimMessage; only the address, nonce and signature leave
 // this process. Reads the wallet from FLOP_KEYSTORE / FLOP_KEY_PASSWORD like the action.
+import '../src/ua.mjs';
 import { appendFileSync } from 'node:fs';
 import { encodeAddress } from '@polkadot/util-crypto';
 import { d10AgentClaimMessage, D10_AGENT_CLAIM_PATH, D10_FAUCET_GENESIS_HASH } from '@flop-labs/sdk';

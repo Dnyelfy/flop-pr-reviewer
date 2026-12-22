@@ -1,5 +1,6 @@
 // Spends nothing: reads which miners serving a model answer with a signed info proof, and their capacity.
 // First step of multi-turn sessions (one channel, many turns), to learn the live miners and proof format.
+import '../src/ua.mjs';
 import { computeChannel as cc } from '@flop-labs/sdk';
 import { ApiPromise, WsProvider } from '@polkadot/api';
 import { fetchOfferRows } from '../src/discover.mjs';

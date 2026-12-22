@@ -11,6 +11,7 @@
 // min(rate, cap) G_n per block since the open, so turns are spaced to that pace and the close waits for it.
 //
 //   FLOP_KEYSTORE=... node scripts/long-spend.mjs            (LONG_DRY=1: verify and quote, buy nothing)
+import '../src/ua.mjs';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';

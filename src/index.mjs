@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Entry point for the GitHub Action (also runnable locally with the same env vars).
+import './ua.mjs';
 import { readFileSync, appendFileSync } from 'node:fs';
 import { buildMessages, commentBody, flopToRaw, parseMiners, prepareDiff, rawToFlop } from './review.mjs';
 import { getDiff, getPull, upsertComment } from './github.mjs';
