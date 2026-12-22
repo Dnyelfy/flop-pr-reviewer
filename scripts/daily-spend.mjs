@@ -105,19 +105,26 @@ const stuck = [];
 const causeOf = (err) => { const m = []; for (let c = err.cause, n = 0; c && n < 3; c = c.cause, n++) m.push(String(c.message ?? c).slice(0, 160)); return m.length ? ` [cause: ${m.join(' <- ')}]` : ''; };
 const why = (err) => String(err.message).replace(/^session failed after opening channel \S+: /, '').replace(/\. Recover this channel before retrying\.$/, '').split('\n').slice(0, 2).join(' | ').slice(0, 300) + causeOf(err);
 
-/** The official mailbox when it answers, else the directory itself (the mailbox often returns 503 under load). */
+/**
+ * The official mailbox, or undefined when it does not answer. Offers that only the directory lists can
+ * be stale (nonce already used, capacity reserved): the chain then rejects the open and still charges
+ * its fee, which cost 2.3 FLOP on 22 Dec at 100x. Set ALLOW_MESH_OFFERS=1 to use the directory anyway.
+ */
 async function offerSource() {
   try {
     const res = await fetch(`${mailboxUrl.replace(/\/$/, '')}/api/session-offers?limit=1`, { signal: AbortSignal.timeout(10_000) });
     if (res.ok) return mailboxUrl;
-    log(`mailbox HTTP ${res.status}; using ${meshUrl} for offers`);
-  } catch (err) { log(`mailbox unreachable (${err.message}); using ${meshUrl} for offers`); }
-  return meshUrl;
+    log(`mailbox HTTP ${res.status}`);
+  } catch (err) { log(`mailbox unreachable (${err.message})`); }
+  if (env('ALLOW_MESH_OFFERS', '') === '1') { log(`using ${meshUrl} for offers`); return meshUrl; }
+  log('official mailbox is down; not opening channels on unverified offers');
+  return undefined;
 }
 
 async function candidatesFor(own, modelHash, budget) {
   const rows = await fetchOfferRows(meshUrl, { pages: 5 });
   const indexerUrl = await offerSource();
+  if (!indexerUrl) return [];
   // Cheapest offers first: vouchers count the compute done, not the escrow (see chunkChars above).
   // Only offers the wallet can pay now (escrow + fee reserve).
   const cap = budget !== undefined && budget < maxFlop ? budget : maxFlop;
