@@ -52,6 +52,12 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '22' }
       - run: npm ci --no-audit --no-fund
+      - name: Check for updates
+        # In a copy of this repository: warns when the original has newer commits (press "Sync fork").
+        continue-on-error: true
+        run: node scripts/update-check.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - name: Check the secret
         run: |
           if [ -z "$FLOP_KEYSTORE" ]; then
