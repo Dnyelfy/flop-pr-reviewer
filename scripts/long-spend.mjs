@@ -445,7 +445,7 @@ async function main() {
   try { mkdirSync(dirname(ledgerFile), { recursive: true }); writeFileSync(ledgerFile, JSON.stringify({ day, loss: ledger.loss + loss })); } catch {}
   const voucher = settled ? rawToFlop(minBig(agg * voucherPerGn, chosen.escrow)) : '0 (not settled yet)';
   log(`done (${ended}): ${turns} turns, ${agg} G_n, about ${voucher} voucher; balance ${rawToFlop(startRaw)} -> ${rawToFlop(endRaw)} FLOP, fee loss ${loss.toFixed(4)} FLOP`);
-  output(`sessions=${turns > 1 ? 1 : 0}\nremaining=${rawToFlop(endRaw)}`);
+  output(`sessions=${settled ? 1 : 0}\nremaining=${rawToFlop(endRaw)}`);
   summary(`## Multi-turn review on FLOP\n\n- miner \`${chosen.miner}\`\n- channel \`${channelId ?? '-'}\`\n- ${turns} turns, ${agg} G_n, about ${voucher} voucher\n- ${ended}\n\n${report.join('\n')}`);
   await api.disconnect();
 }

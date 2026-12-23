@@ -20,8 +20,13 @@ on:
         description: Channel window in runtime blocks (about 1.75 s each)
         type: string
         default: '2400'
+      chain:
+        description: Start the next run when this one ends (stops at the daily loss limit)
+        type: boolean
+        default: true
 permissions:
   contents: read
+  actions: write   # lets a run start the next one
 concurrency:
   # A live run shares the wallet lock with the hourly spender; a dry run needs none.
   group: ${{ inputs.live && 'flop-wallet' || format('long-dry-{0}', github.run_id) }}
@@ -82,6 +87,14 @@ jobs:
           LONG_MAX_ESCROW_FLOP: ${{ inputs.max_escrow }}
           LONG_WINDOW_BLOCKS: ${{ inputs.window_blocks }}
         run: node scripts/long-spend.mjs
+      - name: Claim the faucet refill
+        # A settled session (>= 0.425 FLOP to the miner) unlocks a refill right away: 2x the spend, at least 10 FLOP.
+        if: inputs.live && inputs.recover_channel == '' && steps.spend.outputs.sessions == '1'
+        continue-on-error: true
+        timeout-minutes: 25
+        run: node scripts/faucet-claim.mjs
+        env:
+          FAUCET_WAIT_MINUTES: '6'
       - name: Save today's fee-loss ledger
         if: always() && inputs.live && hashFiles('.flop-loss/ledger.json') != ''
         uses: actions/cache/save@v4
@@ -94,3 +107,23 @@ jobs:
         with:
           path: .flop-long
           key: flop-long-${{ github.run_id }}
+      - name: Start the next run
+        # Right away after a settled session; after 20 minutes when nothing opened (fees above the limit, no miner,
+        # an unsettled close); not at all once today's loss limit is reached or the wallet is low.
+        if: always() && inputs.live && inputs.chain && inputs.recover_channel == '' && steps.spend.outcome != 'cancelled'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SESSIONS: ${{ steps.spend.outputs.sessions }}
+          REMAINING: ${{ steps.spend.outputs.remaining }}
+          HALTED: ${{ steps.spend.outputs.halted }}
+          STUCK: ${{ steps.spend.outputs.stuck }}
+        run: |
+          if [ "$HALTED" = "1" ]; then echo "today's loss limit is reached; the chain stops until a run is started again"; exit 0; fi
+          if [ -n "$REMAINING" ] && awk "BEGIN{exit !($REMAINING < 3.5)}"; then echo "wallet low ($REMAINING FLOP); waiting 50 minutes for the hourly faucet claim"; sleep 3000; fi
+          if [ "$SESSIONS" != "1" ]; then sleep 1200; fi
+          OTHERS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/long-spend.yml/runs?per_page=20" \
+            --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and (.status == \"queued\" or .status == \"in_progress\" or .status == \"waiting\" or .status == \"pending\"))] | length")
+          if [ "$OTHERS" != "0" ]; then echo "another run is already going"; exit 0; fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/long-spend.yml/dispatches" -f ref="$GITHUB_REF_NAME" \
+            -f 'inputs[live]=true' -f "inputs[max_escrow]=${{ inputs.max_escrow }}" -f "inputs[window_blocks]=${{ inputs.window_blocks }}" -f 'inputs[chain]=true'
+          echo "started the next run"
