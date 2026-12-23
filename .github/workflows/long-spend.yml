@@ -82,7 +82,7 @@ jobs:
         # Shallow copies of other public repositories, so sessions review varied code. Nothing is written to them.
         continue-on-error: true
         env:
-          REVIEW_OWNERS: ${{ vars.REVIEW_OWNERS || 'alicinar462-tech' }}
+          REVIEW_OWNERS: ${{ vars.REVIEW_OWNERS || 'alicinar462-tech eypyvz' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p extra-src
