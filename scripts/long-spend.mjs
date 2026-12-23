@@ -49,7 +49,7 @@ const hexBytes = (h) => Uint8Array.from(Buffer.from(String(h).replace(/^0x/, '')
 const dry = env('LONG_DRY', '') === '1';
 const model = env('FLOP_MODEL', 'qwen/qwen3-14b');
 const language = env('REVIEW_LANGUAGE', 'tr');
-const rpc = env('FLOP_RPC', 'wss://testnet.flop.network,wss://flop-testnet-rpc.publicnode.com,wss://flop-testnet-rpc.rubynodes.io');
+const rpc = env('FLOP_RPC', 'wss://flop-testnet-rpc.publicnode.com,wss://flop-testnet-rpc.rubynodes.io,wss://testnet.flop.network');
 const gateway = env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network');
 const directory = env('FLOP_DIRECTORY_URL', 'https://flopmesh.com');
 const explorer = env('FLOPSCAN_URL', 'https://testnet.flopscan.io');
