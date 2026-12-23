@@ -76,11 +76,12 @@ jobs:
       - name: Claim faucet
         if: github.event_name == 'schedule' || inputs.claim_faucet
         continue-on-error: true
-        timeout-minutes: 25
-        # Queued ("async") agent claim, polled until it settles; a refused claim costs nothing.
+        timeout-minutes: 58
+        # Queued ("async") agent claim, polled until it settles; a refused claim costs nothing. The faucet is often
+        # "capacity full": keep asking at its Retry-After for most of the hour, until the next hourly run takes over.
         run: node scripts/faucet-claim.mjs
         env:
-          FAUCET_WAIT_MINUTES: '6'
+          FAUCET_WAIT_MINUTES: '50'
       - name: Today's date
         id: day
         run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
