@@ -38,7 +38,9 @@ permissions:
   contents: read
   actions: write   # lets a run start the next one while FLOP is left to spend
 concurrency:
-  group: flop-wallet
+  # Faucet claims only now (no chain transactions), so they don't take the wallet lock the multi-turn chain uses:
+  # a queued run in the same group would cancel the chain's next run.
+  group: flop-faucet
   cancel-in-progress: false
 jobs:
   setup:
