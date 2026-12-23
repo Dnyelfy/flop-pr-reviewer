@@ -17,7 +17,7 @@ const signer = await loadSigner(process.env.FLOP_KEYSTORE || '', process.env.FLO
 const say = (s) => { console.log(s); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${s}\n`); };
 for (const channelId of ids) {
   say(await recoverChannel({
-    rpc: process.env.FLOP_RPC || 'wss://testnet.flop.network',
+    rpc: process.env.FLOP_RPC || 'wss://testnet.flop.network,wss://flop-testnet-rpc.publicnode.com,wss://flop-testnet-rpc.rubynodes.io',
     signer, channelId,
     maxWaitMs: Number(process.env.RECOVER_WAIT_MINUTES || '35') * 60000,
     log: console.log,
