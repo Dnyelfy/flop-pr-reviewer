@@ -91,7 +91,9 @@ jobs:
           restore-keys: flop-loss-${{ steps.day.outputs.day }}-
       - name: Spend on reviews
         id: spend
-        if: github.event_name == 'schedule' || inputs.spend
+        # Single-turn spending is retired (one open fee per reply); the multi-turn workflow spends instead.
+        # The hourly run now only claims the faucet.
+        if: false
         timeout-minutes: 130
         # Spends whatever the faucet gave: one paid review per signed offer until the balance runs out.
         # A trial run tries a single session at up to 100x fees and stops after one channel either way.
@@ -116,7 +118,7 @@ jobs:
         # nothing went through, and after 50 minutes when the wallet is spent (the next run then asks
         # the faucet again). A run that skipped spending (e.g. a recovery-only run) also hands the chain
         # on, since its presence made the run before it stand down. Turn it off by disabling this workflow.
-        if: always() && steps.spend.outcome != 'cancelled' && !inputs.trial
+        if: false   # no chain: the hourly schedule claims the faucet
         env:
           GH_TOKEN: ${{ github.token }}
           CHAIN: ${{ inputs.chain || 0 }}
