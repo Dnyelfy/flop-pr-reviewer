@@ -13,7 +13,7 @@
 //   FLOP_KEYSTORE=... node scripts/long-spend.mjs            (LONG_DRY=1: verify and quote, buy nothing)
 import '../src/ua.mjs';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { computeChannel as cc } from '@flop-labs/sdk';
 import { ApiPromise, WsProvider } from '@polkadot/api';
@@ -114,6 +114,26 @@ const SYSTEM = {
   en: 'You are an experienced software engineer. Answer briefly and concretely; cite file names and line numbers.',
 };
 
+const EXTRA_EXT = /\.(m?js|cjs|jsx|ts|tsx|py|go|rs|sol|java|kt|swift|rb|php|c|cc|cpp|h|cs|sh)$/;
+const EXTRA_SKIP = /(^|\/)(node_modules|dist|build|vendor|\.git|\.next|out|coverage)(\/|$)|\.min\.js$/;
+
+/** Source files fetched from other public repositories (the workflow clones them into `dir`); at most 400, each under 60 KB. */
+export function extraFiles(dir) {
+  const found = [];
+  const walk = (d) => {
+    let names;
+    try { names = readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const n of names) {
+      const p = `${d}/${n.name}`;
+      if (EXTRA_SKIP.test(p) || found.length >= 400) continue;
+      if (n.isDirectory()) walk(p);
+      else if (n.isFile() && EXTRA_EXT.test(n.name) && statSync(p).size < 60000) found.push(p);
+    }
+  };
+  walk(dir);
+  return found;
+}
+
 /** This repository's reviewable source, numbered, as slices of about `size` characters; the slice rotates by day. */
 export function codeSlices(files, size) {
   const slices = [];
@@ -193,8 +213,11 @@ export function planFor({ rate, cap, tariff, budget, turnGn, turnWallBlocks, max
 async function main() {
   await cc.ready?.();
   const signer = await loadSigner(env('FLOP_KEYSTORE', ''), process.env.FLOP_KEY_PASSWORD ?? '');
-  const files = execFileSync('git', ['ls-files', 'src', 'scripts', 'action.yml'], { encoding: 'utf8' })
+  const own = execFileSync('git', ['ls-files', 'src', 'scripts', 'action.yml'], { encoding: 'utf8' })
     .split('\n').filter((f) => /\.(mjs|js|yml)$/.test(f));
+  const extra = extraFiles(env('EXTRA_SRC_DIR', 'extra-src'));
+  if (extra.length) log(`${extra.length} more files to review from other public repositories`);
+  const files = [...own, ...extra];
   const day = new Date().toISOString().slice(0, 10);
   const ledger = readLedger(ledgerFile, day);
   log(`today's fee loss so far ${ledger.loss.toFixed(4)} FLOP (limit ${maxDailyLoss})${dry ? ' - dry run, nothing is bought' : ''}`);
@@ -238,7 +261,8 @@ async function main() {
 
   // The work one turn carries: the code slice (bytes / 3.3 tokens) plus history, and a full reply.
   const slices = codeSlices(files, codeChars);
-  const code = slices[Math.floor(Date.now() / 86400000) % slices.length];
+  // A different slice each session, so the miner reviews varied code.
+  const code = slices[Math.floor(Math.random() * slices.length)];
   const promptTokens = BigInt(Math.ceil((code.length + historyChars + 800) / 3.3));
   const gnPerToken = BigInt(entry?.['x-flop']?.price_sources?.[0]?.gn_per_prompt_token ?? 30);
   const attention = 819n; // qwen3-14b: 4 d_attn n_layer per million context steps
