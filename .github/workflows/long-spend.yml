@@ -82,14 +82,20 @@ jobs:
         # Shallow copies of other public repositories, so sessions review varied code. Nothing is written to them.
         continue-on-error: true
         env:
-          REVIEW_OWNERS: ${{ vars.REVIEW_OWNERS || 'alicinar462-tech eypyvz' }}
+          REVIEW_OWNERS: ${{ vars.REVIEW_OWNERS || 'alicinar462-tech/malto-flop-agent alicinar462-tech eypyvz' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p extra-src
           for o in $REVIEW_OWNERS; do
+            # owner/repo: that one repository, fork or not
+            if [ "${o#*/}" != "$o" ]; then
+              [ -d "extra-src/$o" ] || { timeout 120 git clone -q --depth 1 "https://github.com/$o.git" "extra-src/$o" && rm -rf "extra-src/$o/.git" && echo "fetched $o"; }
+              continue
+            fi
             curl -sS -m 30 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/users/$o/repos?per_page=100&type=owner&sort=pushed" \
               | jq -r '.[] | select(.fork|not) | select(.size < 50000) | .clone_url' | head -10 | while read -r url; do
                 name=$(basename "$url" .git)
+                [ -d "extra-src/$o/$name" ] && continue
                 timeout 120 git clone -q --depth 1 "$url" "extra-src/$o/$name" && rm -rf "extra-src/$o/$name/.git" && echo "fetched $o/$name"
               done
           done
