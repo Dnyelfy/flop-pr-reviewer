@@ -82,6 +82,19 @@ jobs:
         run: node scripts/faucet-claim.mjs
         env:
           FAUCET_WAIT_MINUTES: '50'
+      - name: Ask the faucet again
+        # The faucet answers almost every claim with "capacity full" (it turns them away before reading them), and only
+        # a claim that comes at the moment a slot frees gets in: keep asking around the clock, one run after another.
+        if: always() && (github.event_name == 'schedule' || inputs.claim_faucet) && inputs.recover_channel == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OTHERS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/flop-setup.yml/runs?per_page=10" \
+            --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and (.status == \"queued\" or .status == \"in_progress\" or .status == \"pending\"))] | length")
+          if [ "$OTHERS" != "0" ]; then echo "another faucet run is already going"; exit 0; fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/flop-setup.yml/dispatches" -f ref="$GITHUB_REF_NAME" \
+            -f 'inputs[claim_faucet]=true' -f 'inputs[spend]=false'
+          echo "started the next faucet run"
       - name: Today's date
         id: day
         run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
