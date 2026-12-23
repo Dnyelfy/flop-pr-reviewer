@@ -57,9 +57,9 @@ const explorer = env('FLOPSCAN_URL', 'https://testnet.flopscan.io');
 const maxEscrow = flopToRaw(env('LONG_MAX_ESCROW_FLOP', '1.5'));
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
 // FLOP the wallet always keeps (borrowed FLOP to pay back): no session is opened that could take the balance below it.
-const keepFloor = flopToRaw(env('MIN_KEEP_FLOP', '20'));
+const keepFloor = flopToRaw(env('MIN_KEEP_FLOP', '30'));
 const maxFeeMultiplier = BigInt(env('MAX_FEE_MULTIPLIER', '100'));
-const maxDailyLoss = Number(env('MAX_DAILY_LOSS_FLOP', '15'));
+const maxDailyLoss = Number(env('MAX_DAILY_LOSS_FLOP', '40'));
 const ledgerFile = env('FLOP_LOSS_FILE', '.flop-loss/ledger.json');
 const stateDir = env('FLOP_LONG_STATE', '.flop-long');
 // Window in blocks (the runtime counts 1 s blocks; real blocks take about 1.75 s, so 2400 is about 70 minutes).
