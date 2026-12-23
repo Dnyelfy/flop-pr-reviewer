@@ -37,3 +37,15 @@ test('turnMessages keeps the code and first answer, then the latest pairs that f
   assert.deepEqual(m.slice(3).map((x) => x.content), ['q2', 'b'.repeat(50), 'q3', 'c', 'next']);
   assert.equal(turnMessages({ system: 'S', code: 'C', first: { question: 'Q0' }, pairs: [], question: null, historyBudget: 0 }).length, 2);
 });
+
+test('settleRecord counts settled against timed-out channels and the last paid job', async () => {
+  const { settleRecord, settlesReliably } = await import('../scripts/long-spend.mjs');
+  const now = Date.now();
+  const miner = { lastJob: { kind: 'paid', at: now - 3600e3 }, work: { recentSessions: [...Array(9).fill({ status: 'settled' }), { status: 'timedout' }, { status: 'open' }] } };
+  const r = settleRecord(miner, now);
+  assert.equal(r.settled, 9); assert.equal(r.timedOut, 1); assert.equal(r.closed, 10);
+  assert.ok(Math.abs(r.lastPaidHours - 1) < 0.01);
+  assert.equal(settlesReliably(r), true);
+  assert.equal(settlesReliably(settleRecord({ ...miner, lastJob: { kind: 'paid', at: now - 10 * 3600e3 } }, now)), false);
+  assert.equal(settlesReliably(settleRecord({ work: { recentSessions: [{ status: 'settled' }, { status: 'timedout' }] } }, now)), false);
+});

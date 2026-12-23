@@ -52,6 +52,7 @@ const language = env('REVIEW_LANGUAGE', 'tr');
 const rpc = env('FLOP_RPC', 'wss://testnet.flop.network,wss://flop-testnet-rpc.publicnode.com,wss://flop-testnet-rpc.rubynodes.io');
 const gateway = env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network');
 const directory = env('FLOP_DIRECTORY_URL', 'https://flopmesh.com');
+const explorer = env('FLOPSCAN_URL', 'https://testnet.flopscan.io');
 // The most one channel may lock (its whole escrow); the first live test keeps it small.
 const maxEscrow = flopToRaw(env('LONG_MAX_ESCROW_FLOP', '1.5'));
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
@@ -158,6 +159,20 @@ export function identityFromProof(wire) {
 }
 
 /**
+ * A miner's settling record from FLOPScan's recent sessions: settled versus timed out, and how long since its last
+ * paid job. On 23 Dec a miner took a 54-turn close and never posted it, so only miners that settle are chosen.
+ */
+export function settleRecord(miner, nowMs = Date.now()) {
+  const recent = miner?.work?.recentSessions ?? [];
+  const settled = recent.filter((r) => r.status === 'settled').length;
+  const timedOut = recent.filter((r) => r.status === 'timedout' || r.status === 'refunded').length;
+  const closedCount = settled + timedOut;
+  const lastPaidHours = miner?.lastJob?.kind === 'paid' && miner.lastJob.at ? (nowMs - miner.lastJob.at) / 3600e3 : Infinity;
+  return { settled, timedOut, ratio: closedCount ? settled / closedCount : 0, closed: closedCount, lastPaidHours };
+}
+export const settlesReliably = (r) => r.closed >= 5 && r.ratio >= 0.9 && r.lastPaidHours <= 6;
+
+/**
  * How much compute a channel on this miner can be expected to settle: min(rate, cap) G_n per block over the window
  * less its tail, but no faster than one turn per `turnWallBlocks`. The window is as long as `budget` pays.
  */
@@ -247,7 +262,24 @@ async function main() {
     } catch { /* silent or unready miner: skip */ }
   }
   plans.sort((a, b) => (b.gn > a.gn ? 1 : b.gn < a.gn ? -1 : a.ms - b.ms));
-  for (const p of plans.slice(0, 5)) log(`candidate ${p.miner.slice(0, 8)} ${new URL(p.endpoint).host} ${p.ms}ms rate ${p.allow} window ${p.window} escrow ${rawToFlop(p.escrow)} FLOP, about ${p.turns} turns, ${p.gn} G_n, ~${rawToFlop(p.gn * voucherPerGn)} voucher`);
+  // Keep the miners whose recent channels settled; when the explorer cannot be read, say so and keep them all.
+  {
+    let read = 0;
+    const kept = [];
+    for (const p of plans.slice(0, 15)) {
+      try {
+        const res = await fetch(`${explorer}/api/miners/${p.miner}`, { signal: AbortSignal.timeout(10000) });
+        if (!res.ok) continue;
+        p.record = settleRecord(await res.json());
+        read++;
+        if (settlesReliably(p.record)) kept.push(p);
+        else log(`not choosing ${p.miner.slice(0, 8)}: ${p.record.settled} settled, ${p.record.timedOut} timed out of its recent channels, last paid ${p.record.lastPaidHours.toFixed(1)} h ago`);
+      } catch { /* explorer slow: skip this one */ }
+    }
+    if (read === 0) log('FLOPScan could not be read; choosing without settle records');
+    else plans.splice(0, plans.length, ...kept);
+  }
+  for (const p of plans.slice(0, 5)) log(`candidate ${p.miner.slice(0, 8)} ${new URL(p.endpoint).host} ${p.ms}ms settled ${p.record ? `${p.record.settled}/${p.record.closed}` : '?'} rate ${p.allow} window ${p.window} escrow ${rawToFlop(p.escrow)} FLOP, about ${p.turns} turns, ${p.gn} G_n, ~${rawToFlop(p.gn * voucherPerGn)} voucher`);
   if (!plans.length) { log(`no miner fits a channel of at most ${rawToFlop(budget)} FLOP`); output('sessions=0'); await api.disconnect(); return; }
   // One channel, journaled to disk so a later run can reconcile it.
   // The SDK journal refuses directories that group or others can read.
@@ -392,12 +424,26 @@ async function main() {
     log(`cooperative close failed (${String(err.message).slice(0, 160)}); reconciling`);
     try { closed = await session.recover(); } catch (e) { log(`recover: ${e.message}`); }
   }
+  // A cooperative close hands the claim to the miner, who posts it. Watch the chain: only a channel that left the
+  // Open state paid the miner (and earns the voucher); one still open is left for the timeout refund.
+  let settled = false;
+  if (channelId) {
+    const stopAt = Date.now() + Number(env('SETTLE_WAIT_MINUTES', '20')) * 60000;
+    while (Date.now() < stopAt) {
+      const ch = await throughDrops(api, 'settle check', () => view()).then((v) => v.channel).catch(() => undefined);
+      if (ch === null || (ch && ch.state !== 'Open')) { settled = true; break; }
+      await sleep(30000);
+    }
+    log(settled ? `the miner settled channel ${channelId} on chain` : `the miner has not settled channel ${channelId} yet; it stays for the timeout refund`);
+    if (settled) output('stuck=');
+  }
   await sleep(20000);
   const endRaw = await balanceRaw().catch(() => startRaw);
-  const paidFlop = closed ? Number(rawToFlop(closed.debited)) : 0;
+  // Settled: the escrow (the reservation floor) went to the miner. Not settled: it counts as lost until refunded.
+  const paidFlop = settled ? Number(rawToFlop(chosen.escrow)) : 0;
   const loss = runLoss(Number(rawToFlop(startRaw)), Number(rawToFlop(endRaw)), paidFlop);
   try { mkdirSync(dirname(ledgerFile), { recursive: true }); writeFileSync(ledgerFile, JSON.stringify({ day, loss: ledger.loss + loss })); } catch {}
-  const voucher = rawToFlop(minBig(agg * voucherPerGn, closed?.debited ?? 0n));
+  const voucher = settled ? rawToFlop(minBig(agg * voucherPerGn, chosen.escrow)) : '0 (not settled yet)';
   log(`done (${ended}): ${turns} turns, ${agg} G_n, about ${voucher} voucher; balance ${rawToFlop(startRaw)} -> ${rawToFlop(endRaw)} FLOP, fee loss ${loss.toFixed(4)} FLOP`);
   output(`sessions=${turns > 1 ? 1 : 0}\nremaining=${rawToFlop(endRaw)}`);
   summary(`## Multi-turn review on FLOP\n\n- miner \`${chosen.miner}\`\n- channel \`${channelId ?? '-'}\`\n- ${turns} turns, ${agg} G_n, about ${voucher} voucher\n- ${ended}\n\n${report.join('\n')}`);
