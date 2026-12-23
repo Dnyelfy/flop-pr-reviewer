@@ -119,7 +119,7 @@ jobs:
           STUCK: ${{ steps.spend.outputs.stuck }}
         run: |
           if [ "$HALTED" = "1" ]; then echo "today's loss limit is reached; the chain stops until a run is started again"; exit 0; fi
-          if [ -n "$REMAINING" ] && awk "BEGIN{exit !($REMAINING < 3.5)}"; then echo "wallet low ($REMAINING FLOP); waiting 50 minutes for the hourly faucet claim"; sleep 3000; fi
+          if [ -n "$REMAINING" ] && awk "BEGIN{exit !($REMAINING < 23.5)}"; then echo "wallet at the keep floor ($REMAINING FLOP); waiting 50 minutes for the hourly faucet claim"; sleep 3000; fi
           if [ "$SESSIONS" != "1" ]; then sleep 1200; fi
           OTHERS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/long-spend.yml/runs?per_page=20" \
             --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and (.status == \"queued\" or .status == \"in_progress\" or .status == \"waiting\" or .status == \"pending\"))] | length")

@@ -56,6 +56,8 @@ const explorer = env('FLOPSCAN_URL', 'https://testnet.flopscan.io');
 // The most one channel may lock (its whole escrow); the first live test keeps it small.
 const maxEscrow = flopToRaw(env('LONG_MAX_ESCROW_FLOP', '1.5'));
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
+// FLOP the wallet always keeps (borrowed FLOP to pay back): no session is opened that could take the balance below it.
+const keepFloor = flopToRaw(env('MIN_KEEP_FLOP', '20'));
 const maxFeeMultiplier = BigInt(env('MAX_FEE_MULTIPLIER', '100'));
 const maxDailyLoss = Number(env('MAX_DAILY_LOSS_FLOP', '10'));
 const ledgerFile = env('FLOP_LOSS_FILE', '.flop-loss/ledger.json');
@@ -231,7 +233,7 @@ async function main() {
   const multiplier = BigInt((await api.query.transactionPayment.nextFeeMultiplier()).toString());
   log(`RPC ${new URL(health.endpoint).host}; balance ${rawToFlop(startRaw)} FLOP; fee multiplier ${Number(multiplier / 10n ** 16n) / 100}x (limit ${maxFeeMultiplier}x)`);
   if (multiplier > maxFeeMultiplier * 10n ** 18n) { log('fees are above the limit; not opening'); output('sessions=0'); await api.disconnect(); return; }
-  const budget = minBig(maxEscrow, startRaw - feeReserve);
+  const budget = minBig(maxEscrow, startRaw - feeReserve - keepFloor);
   if (budget <= 0n) { log(`balance ${rawToFlop(startRaw)} FLOP leaves nothing above the fee reserve`); output('sessions=0'); await api.disconnect(); return; }
 
   // The work one turn carries: the code slice (bytes / 3.3 tokens) plus history, and a full reply.
