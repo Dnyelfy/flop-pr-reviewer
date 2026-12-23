@@ -12,6 +12,10 @@ on:
         description: The most one channel may lock, in FLOP
         type: string
         default: '1.5'
+      recover_channel:
+        description: Only refund this channel (no new session)
+        type: string
+        default: ''
       window_blocks:
         description: Channel window in runtime blocks (about 1.75 s each)
         type: string
@@ -42,7 +46,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
       - name: Claim faucet
         # Queued agent claim; a refused or busy claim costs nothing.
-        if: inputs.live
+        if: inputs.live && inputs.recover_channel == ''
         continue-on-error: true
         timeout-minutes: 25
         run: node scripts/faucet-claim.mjs
@@ -63,8 +67,15 @@ jobs:
           path: .flop-long
           key: flop-long-${{ github.run_id }}
           restore-keys: flop-long-
+      - name: Recover channel
+        if: inputs.recover_channel != ''
+        timeout-minutes: 40
+        run: node scripts/recover-channel.mjs
+        env:
+          RECOVER_CHANNEL: ${{ inputs.recover_channel }}
       - name: Multi-turn review
         id: spend
+        if: inputs.recover_channel == ''
         timeout-minutes: 150
         env:
           LONG_DRY: ${{ !inputs.live && '1' || '' }}

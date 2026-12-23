@@ -19,7 +19,7 @@ import { computeChannel as cc } from '@flop-labs/sdk';
 import { ApiPromise, WsProvider } from '@polkadot/api';
 import { encodeAddress } from '@polkadot/util-crypto';
 import { cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
-import { TESTNET_GENESIS, freeBalance, loadSigner, stableEndpoint } from '../src/flop.mjs';
+import { TESTNET_GENESIS, freeBalance, loadSigner, rpcList, stableEndpoint } from '../src/flop.mjs';
 import { fetchOfferRows } from '../src/discover.mjs';
 import { readLedger, runLoss } from './daily-spend.mjs';
 
@@ -29,6 +29,20 @@ const summary = (s) => { if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(pro
 const output = (s) => { if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, s + '\n'); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const minBig = (...v) => v.reduce((a, b) => (b < a ? b : a));
+// A dropped RPC socket (the testnet's public RPC closes connections under load): wait for the reconnect and repeat.
+const TRANSIENT_RPC = /WebSocket is not connected|disconnected from|No response received from RPC|Abnormal Closure|\b1006\b|socket hang up|ECONNRESET|ETIMEDOUT/i;
+export const isTransientRpc = (err) => TRANSIENT_RPC.test(String(err?.message ?? err));
+async function throughDrops(api, what, fn, maxMs = 10 * 60000) {
+  const stopAt = Date.now() + maxMs;
+  for (;;) {
+    try { return await fn(); } catch (err) {
+      if (!isTransientRpc(err) || Date.now() > stopAt) throw err;
+      log(`${what}: RPC connection dropped (${String(err.message).slice(0, 80)}); waiting for it to come back`);
+      while (!api.isConnected && Date.now() < stopAt) await sleep(5000);
+      await sleep(5000);
+    }
+  }
+}
 const ceilDiv = (a, b) => (a + b - 1n) / b;
 const hexBytes = (h) => Uint8Array.from(Buffer.from(String(h).replace(/^0x/, ''), 'hex'));
 
@@ -188,7 +202,9 @@ async function main() {
 
   const health = await stableEndpoint(rpc, 30000);
   if (!health.ok) { log(`no RPC endpoint is stable (${health.why}); not opening`); output('sessions=0'); return; }
-  const api = await ApiPromise.create({ provider: new WsProvider(health.endpoint), noInitWarn: true });
+  // The healthy endpoint first, then the others: the provider reconnects by itself, moving down the list.
+  const endpoints = [health.endpoint, ...rpcList(rpc).filter((u) => u !== health.endpoint)];
+  const api = await ApiPromise.create({ provider: new WsProvider(endpoints, 2500), noInitWarn: true });
   if ((await api.rpc.chain.getBlockHash(0)).toHex() !== TESTNET_GENESIS) throw new Error('RPC serves another chain');
   const consts = api.consts.computeChannel;
   const tariff = BigInt(consts.unconsentedReservationTariff.toString());
@@ -328,10 +344,12 @@ async function main() {
       await sleep(Math.min(60000, Number(readyAt - block) * 1200));
     }
   };
+  const runId = `${chosen.miner.slice(0, 8)}-${Date.now()}`;
   const send = async (k, env) => {
     for (let tries = 1; ; tries++) {
       try {
-        const r = await session.turn(env, { requestId: `${chosen.miner.slice(0, 8)}-${Date.now()}-${k}` });
+        // The same id on a repeat: a turn the miner already answered replays from the journal instead of paying twice.
+        const r = await throughDrops(api, `turn ${k}`, () => session.turn(env, { requestId: `${runId}-${k}` }));
         channelId ??= r.channelId;
         const gn = BigInt(r.receipt.gN);
         agg += gn; turns++; lastGn = gn > lastGn ? gn : lastGn;
@@ -350,7 +368,7 @@ async function main() {
     log(`channel ${channelId} open; warm-up reply: ${hello.slice(0, 60) || '-'}`);
     output(`stuck=${channelId}`);
     for (let k = 1; k < Math.min(maxTurnsWanted, runtime.maxSettlementTurns) - 1; k++) {
-      if (!(await waitFor(agg + lastGn))) { ended = 'window full'; break; }
+      if (!(await throughDrops(api, 'pace', () => waitFor(agg + lastGn)))) { ended = 'window full'; break; }
       const question = k === 1 ? null : questions[(k - 1) % questions.length];
       const msgs = turnMessages({ system, code, first, pairs, question, historyBudget: historyChars });
       const t0 = Date.now();
@@ -366,10 +384,10 @@ async function main() {
   // The close settles only what the channel's pace allows by now, so wait for it first.
   if (channelId) {
     log(`waiting until the channel can settle ${agg} G_n`);
-    await waitFor(agg, true).catch(() => {});
+    await throughDrops(api, 'close wait', () => waitFor(agg, true)).catch((e) => log(`close wait: ${e.message}`));
   }
   let closed;
-  try { closed = await session.close(); log(`closed: debited ${rawToFlop(closed.debited)} FLOP; unresolved ${closed.unresolved.length}`); }
+  try { closed = await throughDrops(api, 'close', () => session.close()); log(`closed: debited ${rawToFlop(closed.debited)} FLOP; unresolved ${closed.unresolved.length}`); }
   catch (err) {
     log(`cooperative close failed (${String(err.message).slice(0, 160)}); reconciling`);
     try { closed = await session.recover(); } catch (e) { log(`recover: ${e.message}`); }
