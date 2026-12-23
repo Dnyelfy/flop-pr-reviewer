@@ -29,7 +29,7 @@ const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
 const maxFeeMultiplier = Number(env('MAX_FEE_MULTIPLIER', '100'));
 // FLOP lost today (UTC) to fees and to escrow still locked, summed over every run through a ledger file that
 // the workflow keeps in the Actions cache. Once it reaches this, no run spends again until the next UTC day.
-const maxDailyLoss = Number(env('MAX_DAILY_LOSS_FLOP', '10'));
+const maxDailyLoss = Number(env('MAX_DAILY_LOSS_FLOP', '15'));
 const ledgerFile = env('FLOP_LOSS_FILE', '.flop-loss/ledger.json');
 const maxFailedChannels = Number(env('MAX_FAILED_CHANNELS', '2'));
 // A refusal such as MinerCapacityFullyReserved comes from the chain, so the open was a paid transaction.
