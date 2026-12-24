@@ -21,6 +21,7 @@ import { encodeAddress } from '@polkadot/util-crypto';
 import { cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
 import { TESTNET_GENESIS, freeBalance, loadSigner, rpcList, stableEndpoint } from '../src/flop.mjs';
 import { fetchOfferRows } from '../src/discover.mjs';
+import { withOpenTip } from '../src/tip.mjs';
 import { readLedger, runLoss } from './daily-spend.mjs';
 
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -58,6 +59,8 @@ const maxEscrow = flopToRaw(env('LONG_MAX_ESCROW_FLOP', '1.5'));
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
 // FLOP the wallet always keeps (borrowed FLOP to pay back): no session is opened that could take the balance below it.
 const keepFloor = flopToRaw(env('MIN_KEEP_FLOP', '30'));
+// Paid to the block author with the open, so it is not dropped while the network is busy.
+const openTip = flopToRaw(env('OPEN_TIP_FLOP', '0.12'));
 const maxFeeMultiplier = BigInt(env('MAX_FEE_MULTIPLIER', '100'));
 const maxDailyLoss = Number(env('MAX_DAILY_LOSS_FLOP', '40'));
 const ledgerFile = env('FLOP_LOSS_FILE', '.flop-loss/ledger.json');
@@ -310,7 +313,7 @@ async function main() {
   // One channel, journaled to disk so a later run can reconcile it.
   // The SDK journal refuses directories that group or others can read.
   for (const d of [stateDir, `${stateDir}/sessions`, `${stateDir}/payers`]) { mkdirSync(d, { recursive: true, mode: 0o700 }); chmodSync(d, 0o700); }
-  const submitter = new cc.FlopChainSubmitter(api, signer, true);
+  const submitter = new cc.FlopChainSubmitter(withOpenTip(api, openTip), signer, true);
   const journal = new cc.FileSpendJournal(`${stateDir}/sessions`, TESTNET_GENESIS, submitter.payer, { payersRoot: `${stateDir}/payers` });
   await journal.acquire();
   let prior;
