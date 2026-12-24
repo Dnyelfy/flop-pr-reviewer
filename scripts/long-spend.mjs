@@ -235,8 +235,12 @@ async function main() {
   // Spend SPEND_PER_GRANT_FLOP per faucet grant (0 turns this off), then wait for the refill already earned.
   if (!dry && spendPerGrant > 0n) {
     let pace;
-    try { pace = await refillEarned(explorer, signer.address, spendPerGrant * 85n / 100n); }
-    catch (err) { log(`cannot tell whether a refill is already earned (${String(err.message).slice(0, 80)}); not opening`); output('sessions=0'); return; }
+    let err;
+    for (let i = 0; i < 5 && !pace; i++) {
+      if (i) await sleep(20000);
+      try { pace = await refillEarned(explorer, signer.address, spendPerGrant * 85n / 100n); } catch (e) { err = e; }
+    }
+    if (!pace) { log(`cannot tell whether a refill is already earned (${String(err.message).slice(0, 80)}); not opening`); output('sessions=0'); return; }
     log(`paid miners ${rawToFlop(pace.paid)} FLOP since the last faucet grant (${new Date(pace.since).toISOString()})`);
     if (pace.earned) { log('refill already earned; waiting for the faucet instead of opening another session'); output('sessions=0\nwaiting=1'); return; }
   }
