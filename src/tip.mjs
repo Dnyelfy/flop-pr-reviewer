@@ -34,3 +34,14 @@ export function withOpenTip(api, tip) {
     },
   });
 }
+
+/**
+ * Runs `fn` with the SDK's fixed 120 s wait for a transaction to finalize stretched to `ms`. On a busy network an
+ * open can land in a block after 95 s and finalize after the SDK gave up, which strands the whole deposit.
+ */
+export async function withPatientFinality(fn, ms = 300000) {
+  const original = globalThis.setTimeout;
+  const patient = (cb, delay, ...args) => original(cb, delay === 120000 ? ms : delay, ...args);
+  globalThis.setTimeout = Object.assign(patient, original);
+  try { return await fn(); } finally { globalThis.setTimeout = original; }
+}

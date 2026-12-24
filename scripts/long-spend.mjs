@@ -22,7 +22,7 @@ import { cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
 import { TESTNET_GENESIS, freeBalance, loadSigner, rpcList, stableEndpoint } from '../src/flop.mjs';
 import { fetchOfferRows } from '../src/discover.mjs';
 import { refillEarned } from '../src/pace.mjs';
-import { withOpenTip } from '../src/tip.mjs';
+import { withOpenTip, withPatientFinality } from '../src/tip.mjs';
 import { readLedger, runLoss } from './daily-spend.mjs';
 
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -57,6 +57,12 @@ const directory = env('FLOP_DIRECTORY_URL', 'https://flopmesh.com');
 const explorer = env('FLOPSCAN_URL', 'https://testnet.flopscan.io');
 // The most one channel may lock (its whole escrow); the first live test keeps it small.
 const maxEscrow = flopToRaw(env('LONG_MAX_ESCROW_FLOP', '1.5'));
+// What one session deposits, and the least worth an open fee. The miner is paid the whole deposit (less the 15% split),
+// and the faucet pays back 2x the gross spend settled since its last grant: at least 10 FLOP, at most 100 in 24 hours.
+const depositTarget = flopToRaw(env('SESSION_DEPOSIT_FLOP', '6'));
+const depositMin = flopToRaw(env('MIN_DEPOSIT_FLOP', '3'));
+// Gross spend per faucet grant; once this much has settled since the last grant, wait for the faucet.
+const spendPerGrant = flopToRaw(env('SPEND_PER_GRANT_FLOP', '10'));
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
 // FLOP the wallet always keeps (borrowed FLOP to pay back): no session is opened that could take the balance below it.
 const keepFloor = flopToRaw(env('MIN_KEEP_FLOP', '30'));
@@ -226,10 +232,10 @@ async function main() {
   const ledger = readLedger(ledgerFile, day);
   log(`today's fee loss so far ${ledger.loss.toFixed(4)} FLOP (limit ${maxDailyLoss})${dry ? ' - dry run, nothing is bought' : ''}`);
   if (!dry && ledger.loss >= maxDailyLoss - 1) { log('daily loss limit reached; not opening'); output('halted=1\nsessions=0'); return; }
-  // One paid session per faucet grant (ONE_SESSION_PER_GRANT=0 turns this off): wait for the refill already earned.
-  if (!dry && env('ONE_SESSION_PER_GRANT', '1') === '1') {
+  // Spend SPEND_PER_GRANT_FLOP per faucet grant (0 turns this off), then wait for the refill already earned.
+  if (!dry && spendPerGrant > 0n) {
     let pace;
-    try { pace = await refillEarned(explorer, signer.address, flopToRaw('0.5')); }
+    try { pace = await refillEarned(explorer, signer.address, spendPerGrant * 85n / 100n); }
     catch (err) { log(`cannot tell whether a refill is already earned (${String(err.message).slice(0, 80)}); not opening`); output('sessions=0'); return; }
     log(`paid miners ${rawToFlop(pace.paid)} FLOP since the last faucet grant (${new Date(pace.since).toISOString()})`);
     if (pace.earned) { log('refill already earned; waiting for the faucet instead of opening another session'); output('sessions=0\nwaiting=1'); return; }
@@ -268,8 +274,10 @@ async function main() {
   const multiplier = BigInt((await api.query.transactionPayment.nextFeeMultiplier()).toString());
   log(`RPC ${new URL(health.endpoint).host}; balance ${rawToFlop(startRaw)} FLOP; fee multiplier ${Number(multiplier / 10n ** 16n) / 100}x (limit ${maxFeeMultiplier}x)`);
   if (multiplier > maxFeeMultiplier * 10n ** 18n) { log('fees are above the limit; not opening'); output('sessions=0'); await api.disconnect(); return; }
-  const budget = minBig(maxEscrow, startRaw - feeReserve - keepFloor);
-  if (budget <= 0n) { log(`balance ${rawToFlop(startRaw)} FLOP leaves nothing above the fee reserve`); output('sessions=0'); await api.disconnect(); return; }
+  // The deposit may exceed the miner's reservation for the window; maxEscrow only bounds that reservation.
+  const deposit = minBig(depositTarget, startRaw - feeReserve - keepFloor);
+  if (deposit < depositMin) { log(`balance ${rawToFlop(startRaw)} FLOP leaves less than ${rawToFlop(depositMin)} FLOP to spend above the ${rawToFlop(keepFloor)} FLOP floor; waiting for the faucet`); output('sessions=0\nwaiting=1'); await api.disconnect(); return; }
+  const budget = minBig(maxEscrow, deposit);
 
   // The work one turn carries: the code slice (bytes / 3.3 tokens) plus history, and a full reply.
   const slices = codeSlices(files, codeChars);
@@ -348,8 +356,8 @@ async function main() {
         api, submitter, journal, miner: plan.miner, endpoint: plan.endpoint, modelIdentity: plan.identity,
         windowSeconds: Number(plan.window), maxLockSeconds: Number(plan.window) + 2,
         maxTurns: Math.min(maxTurnsWanted, runtime.maxSettlementTurns), turnTimeoutSeconds,
-        maxChannelPlanck: maxEscrow, minChannelPlanck: plan.escrow, topUpPlanck: 'required',
-        budgetPlanck: prior + maxEscrow, maxFeeMultiplierRaw: maxFeeMultiplier * 10n ** 18n,
+        maxChannelPlanck: deposit, minChannelPlanck: deposit, topUpPlanck: 'required',
+        budgetPlanck: prior + deposit, maxFeeMultiplierRaw: maxFeeMultiplier * 10n ** 18n,
         worstCaseTurnGn: (envelope) => worstGn(price, envelope),
         enclaveKey: hexBytes(plan.enclaveKey), runtime,
         beforeSpend: async (kind) => {
@@ -436,8 +444,8 @@ async function main() {
   };
   let ended = 'turns done';
   try {
-    log(`opening on ${chosen.miner} (${new URL(chosen.endpoint).host}): escrow ${rawToFlop(chosen.escrow)} FLOP, window ${chosen.window} blocks`);
-    const hello = await send(0, warm);
+    log(`opening on ${chosen.miner} (${new URL(chosen.endpoint).host}): deposit ${rawToFlop(deposit)} FLOP (reservation ${rawToFlop(chosen.escrow)}), window ${chosen.window} blocks`);
+    const hello = await withPatientFinality(() => send(0, warm));
     log(`channel ${channelId} open; warm-up reply: ${hello.slice(0, 60) || '-'}`);
     output(`stuck=${channelId}`);
     for (let k = 1; k < Math.min(maxTurnsWanted, runtime.maxSettlementTurns) - 1; k++) {
@@ -448,7 +456,7 @@ async function main() {
       const answer = await send(k, envelope(msgs, replyTokens));
       if (k === 1) first = { question: questions[0], answer }; else pairs.push({ question, answer });
       report.push(`**${k === 1 ? questions[0] : question}**\n\n${answer}\n`);
-      log(`turn ${k}: ${lastGn} G_n max, total ${agg} G_n (~${rawToFlop(minBig(agg * voucherPerGn, chosen.escrow))} voucher), ${Math.round((Date.now() - t0) / 1000)} s`);
+      log(`turn ${k}: ${lastGn} G_n max, total ${agg} G_n (~${rawToFlop(minBig(agg * voucherPerGn, deposit))} voucher), ${Math.round((Date.now() - t0) / 1000)} s`);
     }
   } catch (err) {
     ended = `stopped: ${String(err.message).slice(0, 160)}`;
@@ -481,10 +489,10 @@ async function main() {
   await sleep(20000);
   const endRaw = await balanceRaw().catch(() => startRaw);
   // Settled: the escrow (the reservation floor) went to the miner. Not settled: it counts as lost until refunded.
-  const paidFlop = settled ? Number(rawToFlop(chosen.escrow)) : 0;
+  const paidFlop = settled ? Number(rawToFlop(deposit)) : 0;
   const loss = runLoss(Number(rawToFlop(startRaw)), Number(rawToFlop(endRaw)), paidFlop);
   try { mkdirSync(dirname(ledgerFile), { recursive: true }); writeFileSync(ledgerFile, JSON.stringify({ day, loss: ledger.loss + loss })); } catch {}
-  const voucher = settled ? rawToFlop(minBig(agg * voucherPerGn, chosen.escrow)) : '0 (not settled yet)';
+  const voucher = settled ? rawToFlop(minBig(agg * voucherPerGn, deposit)) : '0 (not settled yet)';
   log(`done (${ended}): ${turns} turns, ${agg} G_n, about ${voucher} voucher; balance ${rawToFlop(startRaw)} -> ${rawToFlop(endRaw)} FLOP, fee loss ${loss.toFixed(4)} FLOP`);
   output(`sessions=${settled ? 1 : 0}\nremaining=${rawToFlop(endRaw)}`);
   summary(`## Multi-turn review on FLOP\n\n- miner \`${chosen.miner}\`\n- channel \`${channelId ?? '-'}\`\n- ${turns} turns, ${agg} G_n, about ${voucher} voucher\n- ${ended}\n\n${report.join('\n')}`);
