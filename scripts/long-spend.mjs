@@ -291,8 +291,9 @@ async function main() {
     } catch { /* silent or unready miner: skip */ }
   }
   plans.sort((a, b) => (b.gn > a.gn ? 1 : b.gn < a.gn ? -1 : a.ms - b.ms));
-  // Keep the miners whose recent channels settled; when the explorer cannot be read, say so and keep them all.
-  {
+  // Keep only the miners whose recent channels settled. An unread record is no record: when the explorer stays
+  // unreadable, buy nothing, since a miner picked blind can refuse the channel and strand its escrow.
+  for (let round = 1; ; round++) {
     let read = 0;
     const kept = [];
     for (const p of plans.slice(0, 15)) {
@@ -305,8 +306,10 @@ async function main() {
         else log(`not choosing ${p.miner.slice(0, 8)}: ${p.record.settled} settled, ${p.record.timedOut} timed out of its recent channels, last paid ${p.record.lastPaidHours.toFixed(1)} h ago`);
       } catch { /* explorer slow: skip this one */ }
     }
-    if (read === 0) log('FLOPScan could not be read; choosing without settle records');
-    else plans.splice(0, plans.length, ...kept);
+    if (read === 0 && plans.length && round < 4) { log('FLOPScan could not be read; asking again in 20 s'); await new Promise((r) => setTimeout(r, 20000)); continue; }
+    if (read === 0 && plans.length) log('FLOPScan could not be read; no miner is chosen without its settle record');
+    plans.splice(0, plans.length, ...kept);
+    break;
   }
   for (const p of plans.slice(0, 5)) log(`candidate ${p.miner.slice(0, 8)} ${new URL(p.endpoint).host} ${p.ms}ms settled ${p.record ? `${p.record.settled}/${p.record.closed}` : '?'} rate ${p.allow} window ${p.window} escrow ${rawToFlop(p.escrow)} FLOP, about ${p.turns} turns, ${p.gn} G_n, ~${rawToFlop(p.gn * voucherPerGn)} voucher`);
   if (!plans.length) { log(`no miner fits a channel of at most ${rawToFlop(budget)} FLOP`); output('sessions=0'); await api.disconnect(); return; }
