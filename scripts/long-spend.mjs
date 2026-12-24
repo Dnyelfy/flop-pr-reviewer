@@ -21,6 +21,7 @@ import { encodeAddress } from '@polkadot/util-crypto';
 import { cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
 import { TESTNET_GENESIS, freeBalance, loadSigner, rpcList, stableEndpoint } from '../src/flop.mjs';
 import { fetchOfferRows } from '../src/discover.mjs';
+import { refillEarned } from '../src/pace.mjs';
 import { withOpenTip } from '../src/tip.mjs';
 import { readLedger, runLoss } from './daily-spend.mjs';
 
@@ -225,6 +226,14 @@ async function main() {
   const ledger = readLedger(ledgerFile, day);
   log(`today's fee loss so far ${ledger.loss.toFixed(4)} FLOP (limit ${maxDailyLoss})${dry ? ' - dry run, nothing is bought' : ''}`);
   if (!dry && ledger.loss >= maxDailyLoss - 1) { log('daily loss limit reached; not opening'); output('halted=1\nsessions=0'); return; }
+  // One paid session per faucet grant (ONE_SESSION_PER_GRANT=0 turns this off): wait for the refill already earned.
+  if (!dry && env('ONE_SESSION_PER_GRANT', '1') === '1') {
+    let pace;
+    try { pace = await refillEarned(explorer, signer.address, flopToRaw('0.5')); }
+    catch (err) { log(`cannot tell whether a refill is already earned (${String(err.message).slice(0, 80)}); not opening`); output('sessions=0'); return; }
+    log(`paid miners ${rawToFlop(pace.paid)} FLOP since the last faucet grant (${new Date(pace.since).toISOString()})`);
+    if (pace.earned) { log('refill already earned; waiting for the faucet instead of opening another session'); output('sessions=0\nwaiting=1'); return; }
+  }
 
   // Model identity and this miner set's price from the gateway catalog; miners and endpoints from the directory.
   // The live catalog sometimes answers slowly or without a model for a moment: ask up to four times.
