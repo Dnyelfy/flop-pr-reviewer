@@ -14,12 +14,16 @@ jobs:
     # Forks get no secrets; skip them instead of failing.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: ./
         with:
           flop-keystore: ${{ secrets.FLOP_KEYSTORE }}
           flop-key-password: ${{ secrets.FLOP_KEY_PASSWORD }}
-          miners: ${{ vars.FLOP_MINERS }}
+          # Signed offers only; FLOPMesh lists qwen3-14b sessions from 0.69 FLOP.
+          model: qwen/qwen3-14b
+          max-flop: '0.8'
+          fee-reserve: '0.05'
+          max-tokens: '600'
           language: tr
