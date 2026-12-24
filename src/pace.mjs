@@ -3,12 +3,20 @@
 
 const raw = (v) => BigInt(String(v ?? 0).replace(/,/g, '') || 0);
 
-/** Time (ms) of the newest faucet grant to the wallet: a batch by someone else that pays it at least 5 FLOP. */
+// The testnet faucet's payout account. It pays most grants in batches and some as a single transfer.
+export const FAUCET = '5CcDr5BcVWGqdyk7EK3S43PPd4E1yTFHPMGjtjqvRLttgXtw';
+
+/** Time (ms) of the newest faucet grant to the wallet: any payment from the faucet account, or, in case that
+ *  account changes, a batch by someone else that pays the wallet at least 5 FLOP. */
 export function lastGrantAt(txs, wallet) {
   let at = 0;
   for (const tx of txs) {
-    if (!tx.success || tx.sender === wallet || !/^batch/.test(tx.method ?? '')) continue;
-    const calls = Array.isArray(tx.params?.[0]) ? tx.params[0] : [];
+    if (!tx.success || tx.sender === wallet) continue;
+    if (/^transfer/.test(tx.method ?? '')) {
+      if (tx.sender === FAUCET && tx.params?.[0]?.Id === wallet) at = Math.max(at, tx.timestamp);
+      continue;
+    }
+    const calls = /^batch/.test(tx.method ?? '') && Array.isArray(tx.params?.[0]) ? tx.params[0] : [];
     if (calls.some((c) => c.args?.dest?.Id === wallet && raw(c.args.value) >= 5n * 10n ** 18n)) at = Math.max(at, tx.timestamp);
   }
   return at;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lastGrantAt, refillEarned } from '../src/pace.mjs';
+import { FAUCET, lastGrantAt, refillEarned } from '../src/pace.mjs';
 
 const F = 10n ** 18n;
 const batch = (timestamp, dest, value, extra = {}) => ({ timestamp, success: true, sender: 'faucet', method: 'batchAll', params: [[{ args: { dest: { Id: 'other' }, value: '5' } }, { args: { dest: { Id: dest }, value } }]], ...extra });
@@ -16,6 +16,12 @@ test('lastGrantAt takes the newest faucet batch that pays the wallet', () => {
     batch(300, 'me', '10,000,000,000,000,000,000', { success: false }),
     { timestamp: 400, success: true, sender: 'friend', method: 'transferKeepAlive', params: [{ Id: 'me' }, '8,000,000,000,000,000,000'] },
   ], 'me'), 100);
+});
+
+test('lastGrantAt counts a single transfer from the faucet account', () => {
+  const tx = { timestamp: 500, success: true, sender: FAUCET, method: 'transferKeepAlive', params: [{ Id: 'me' }, '10,000,000,000,000,000,000'] };
+  assert.equal(lastGrantAt([batch(100, 'me', '10,000,000,000,000,000,000'), tx], 'me'), 500);
+  assert.equal(lastGrantAt([tx], 'you'), 0);
 });
 
 test('refillEarned waits after a payment settled since the grant, and not before', async () => {
