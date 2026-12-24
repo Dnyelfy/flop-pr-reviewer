@@ -16,11 +16,12 @@ if (!ids.length || !ids.every((id) => /^0x[0-9a-fA-F]{64}$/.test(id))) {
 const signer = await loadSigner(process.env.FLOP_KEYSTORE || '', process.env.FLOP_KEY_PASSWORD || '');
 const say = (s) => { console.log(s); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${s}\n`); };
 for (const channelId of ids) {
+  // One channel's trouble (a dropped RPC) does not stop the others.
   say(await recoverChannel({
     rpc: process.env.FLOP_RPC || 'wss://flop-testnet-rpc.publicnode.com,wss://flop-testnet-rpc.rubynodes.io,wss://testnet.flop.network',
     signer, channelId,
     maxWaitMs: Number(process.env.RECOVER_WAIT_MINUTES || '35') * 60000,
     log: console.log,
-  }));
+  }).catch((err) => `channel ${channelId}: ${String(err.message).slice(0, 160)}`));
 }
 process.exit(0);

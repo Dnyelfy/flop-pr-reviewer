@@ -131,7 +131,7 @@ jobs:
       - name: Start the next run
         # Right away after a settled session; after 2 minutes when nothing opened (fees above the
         # limit, no miner, a dropped open), 20 after an unsettled close; 10 while the faucet refill is awaited; not at all once today's loss limit is reached.
-        if: always() && inputs.live && inputs.chain && inputs.recover_channel == '' && steps.spend.outcome != 'cancelled'
+        if: always() && inputs.live && inputs.chain && steps.spend.outcome != 'cancelled'
         env:
           GH_TOKEN: ${{ github.token }}
           SESSIONS: ${{ steps.spend.outputs.sessions }}
