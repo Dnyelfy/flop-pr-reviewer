@@ -356,8 +356,15 @@ async function main() {
   };
   // Verifying a miner buys nothing; one that turned unready since the probe is skipped for the next.
   let chosen, price, runtime, session;
+  // The plans read finalized state, minutes before the opening; a miner filled up since then fails the opening
+  // on chain and still costs its fee. So the newest block is asked again, last of all right before signing.
+  const assertRoom = async (miner) => {
+    const now = await cc.readMinerCapacity(api, miner, await api.rpc.chain.getBlockHash());
+    if (!now?.fits) throw new Error('the miner filled up since it was planned');
+  };
   for (const plan of plans.slice(0, 6)) {
     try {
+      await assertRoom(plan.miner);
       price = (() => { try { if (!entry) throw new Error('no catalog'); return cc.directModelFromCatalog(entry, plan.miner).price; } catch { return { prompt: { num: gnPerToken, scale: 1n }, completion: { num: gnPerToken, scale: 1n } }; } })();
       runtime = await cc.createLongSessionRuntime({ api, endpoint: plan.endpoint, miner: plan.miner, turnTimeoutSeconds });
       session = await cc.LongSession.open({
@@ -373,6 +380,7 @@ async function main() {
           if (kind !== 'open' || opens > 0) throw new Error(`refusing ${kind}: one channel per run, no top-ups`);
           const m = BigInt((await api.query.transactionPayment.nextFeeMultiplier()).toString());
           if (m > maxFeeMultiplier * 10n ** 18n) throw new Error(`fees rose to ${Number(m / 10n ** 16n) / 100}x`);
+          await assertRoom(plan.miner);
           opens++;
         },
       });
