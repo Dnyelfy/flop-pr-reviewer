@@ -21,7 +21,7 @@ import { encodeAddress } from '@polkadot/util-crypto';
 import { cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
 import { TESTNET_GENESIS, freeBalance, loadSigner, rpcList, stableEndpoint } from '../src/flop.mjs';
 import { fetchOfferRows } from '../src/discover.mjs';
-import { refillEarned } from '../src/pace.mjs';
+import { nextDeposit, refillEarned } from '../src/pace.mjs';
 import { withOpenTip, withPatientFinality } from '../src/tip.mjs';
 import { readLedger, runLoss } from './daily-spend.mjs';
 
@@ -60,10 +60,10 @@ const maxEscrow = flopToRaw(env('LONG_MAX_ESCROW_FLOP', '1.5'));
 // What one session deposits, and the least worth an open fee. The miner is paid the whole deposit (less the 15% split),
 // and the faucet pays back 2x the gross spend settled since its last grant: at least 10 FLOP, at most 100 in 24 hours.
 const depositTarget = flopToRaw(env('SESSION_DEPOSIT_FLOP', '6'));
-const depositMin = flopToRaw(env('MIN_DEPOSIT_FLOP', '3'));
-// Gross spend per faucet grant: three 6 FLOP sessions, whose refill (36) still fits the faucet's 100 FLOP per 24 hours.
-// Once this much has settled since the last grant, wait for the faucet.
-const spendPerGrant = flopToRaw(env('SPEND_PER_GRANT_FLOP', '16'));
+const depositMin = flopToRaw(env('MIN_DEPOSIT_FLOP', '1.5'));
+// Gross spend per faucet grant after which to wait for the faucet; 0 never waits: work until the floor below.
+const perGrant = env('SPEND_PER_GRANT_FLOP', '0');
+const spendPerGrant = Number(perGrant) > 0 ? flopToRaw(perGrant) : 0n;
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
 // FLOP the wallet always keeps (borrowed FLOP to pay back): no session is opened that could take the balance below it.
 const keepFloor = flopToRaw(env('MIN_KEEP_FLOP', '30'));
@@ -233,8 +233,9 @@ async function main() {
   const ledger = readLedger(ledgerFile, day);
   log(`today's fee loss so far ${ledger.loss.toFixed(4)} FLOP (limit ${maxDailyLoss})${dry ? ' - dry run, nothing is bought' : ''}`);
   if (!dry && ledger.loss >= maxDailyLoss - 1) { log('daily loss limit reached; not opening'); output('halted=1\nsessions=0'); return; }
-  // Spend SPEND_PER_GRANT_FLOP per faucet grant (0 turns this off), then wait for the refill already earned.
-  if (!dry && spendPerGrant > 0n) {
+  // Size the deposit by what the faucet can still pay back today, and wait for a refill if SPEND_PER_GRANT_FLOP says so.
+  let wanted = depositTarget;
+  if (!dry) {
     let pace;
     let err;
     for (let i = 0; i < 5 && !pace; i++) {
@@ -243,6 +244,8 @@ async function main() {
     }
     if (!pace) { log(`cannot tell whether a refill is already earned (${String(err.message).slice(0, 80)}); not opening`); output('sessions=0'); return; }
     log(`paid miners ${rawToFlop(pace.paid)} FLOP since the last faucet grant (${new Date(pace.since).toISOString()})`);
+    wanted = nextDeposit({ paid: pace.paid, granted: pace.granted, large: depositTarget, small: depositMin });
+    log(`faucet paid ${rawToFlop(pace.granted)} FLOP in the last 24 h; next deposit up to ${rawToFlop(wanted)} FLOP`);
     if (pace.earned) { log('refill already earned; waiting for the faucet instead of opening another session'); output('sessions=0\nwaiting=1'); return; }
   }
 
@@ -280,7 +283,7 @@ async function main() {
   log(`RPC ${new URL(health.endpoint).host}; balance ${rawToFlop(startRaw)} FLOP; fee multiplier ${Number(multiplier / 10n ** 16n) / 100}x (limit ${maxFeeMultiplier}x)`);
   if (multiplier > maxFeeMultiplier * 10n ** 18n) { log('fees are above the limit; not opening'); output('sessions=0'); await api.disconnect(); return; }
   // The deposit may exceed the miner's reservation for the window; maxEscrow only bounds that reservation.
-  const deposit = minBig(depositTarget, startRaw - feeReserve - keepFloor);
+  const deposit = minBig(wanted, startRaw - feeReserve - keepFloor);
   if (deposit < depositMin) { log(`balance ${rawToFlop(startRaw)} FLOP leaves less than ${rawToFlop(depositMin)} FLOP to spend above the ${rawToFlop(keepFloor)} FLOP floor; waiting for the faucet`); output('sessions=0\nwaiting=1'); await api.disconnect(); return; }
   const budget = minBig(maxEscrow, deposit);
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FAUCET, lastGrantAt, refillEarned } from '../src/pace.mjs';
+import { FAUCET, grantedSince, lastGrantAt, nextDeposit, refillEarned } from '../src/pace.mjs';
 
 const F = 10n ** 18n;
 const batch = (timestamp, dest, value, extra = {}) => ({ timestamp, success: true, sender: 'faucet', method: 'batchAll', params: [[{ args: { dest: { Id: 'other' }, value: '5' } }, { args: { dest: { Id: dest }, value } }]], ...extra });
@@ -37,4 +37,18 @@ test('refillEarned waits after a payment settled since the grant, and not before
 test('refillEarned refuses to guess when the explorer is down or empty', async () => {
   await assert.rejects(refillEarned('http://x', 'me', F, async () => ({ ok: false, status: 502 })));
   await assert.rejects(refillEarned('http://x', 'me', F, explorer([], [])));
+});
+
+test('grantedSince adds the faucet payments to this wallet only', () => {
+  const v = '24,000,000,000,000,000,000';
+  const single = { timestamp: 300, success: true, sender: FAUCET, method: 'transferKeepAlive', params: [{ Id: 'me' }, v] };
+  assert.equal(grantedSince([batch(100, 'me', v, { sender: FAUCET }), batch(200, 'me', v, { sender: FAUCET }), batch(250, 'me', v), single], 'me', 150), 48n * F);
+});
+
+test('nextDeposit is large until the refill fills the 24-hour cap', () => {
+  const d = (granted, gross) => nextDeposit({ granted: granted * F, paid: gross * F * 85n / 100n, large: 6n * F, small: 3n * F / 2n });
+  assert.equal(d(58n, 0n), 6n * F);
+  assert.equal(d(58n, 18n), 6n * F);
+  assert.equal(d(58n, 24n), 3n * F / 2n);
+  assert.equal(d(100n, 0n), 3n * F / 2n);
 });

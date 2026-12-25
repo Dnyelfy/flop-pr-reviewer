@@ -1,5 +1,6 @@
-// One paid session per faucet grant: the faucet refills after a small finalized miner payment, so sessions
-// beyond the first since the last grant cost more than they bring back.
+// How much of the faucet's refill is already earned. It pays back 2x the gross spend settled since its last grant,
+// up to 100 FLOP per account in 24 hours. Vouchers follow the work done, not the deposit, so once the refill fills
+// that cap a session needs no more than its reservation.
 
 const raw = (v) => BigInt(String(v ?? 0).replace(/,/g, '') || 0);
 
@@ -22,6 +23,24 @@ export function lastGrantAt(txs, wallet) {
   return at;
 }
 
+/** Raw FLOP the faucet account paid the wallet after `since`. */
+export function grantedSince(txs, wallet, since) {
+  let sum = 0n;
+  for (const tx of txs) {
+    if (!tx.success || tx.sender !== FAUCET || tx.timestamp <= since) continue;
+    if (/^transfer/.test(tx.method ?? '')) { if (tx.params?.[0]?.Id === wallet) sum += raw(tx.params[1]); continue; }
+    const calls = /^batch/.test(tx.method ?? '') && Array.isArray(tx.params?.[0]) ? tx.params[0] : [];
+    for (const c of calls) if (c.args?.dest?.Id === wallet) sum += raw(c.args.value);
+  }
+  return sum;
+}
+
+/** The deposit for the next session: the large one while its 2x refill still fits the faucet's 24-hour cap. */
+export function nextDeposit({ paid, granted, large, small, cap = 100n * 10n ** 18n }) {
+  const refill = paid * 100n / 85n * 2n; // miners get 85% of the gross spend
+  return granted + refill + small * 2n < cap ? large : small;
+}
+
 /** Raw FLOP paid to miners by channels that settled after `since`. */
 export function paidSince(channels, since) {
   return channels.filter((c) => c.status === 'settled' && c.updatedAt > since).reduce((sum, c) => sum + raw(c.minerPaid), 0n);
@@ -34,12 +53,12 @@ export async function refillEarned(explorer, wallet, needed, fetchImpl = fetch) 
     if (!res.ok) throw new Error(`explorer answered ${res.status}`);
     return res.json();
   };
-  const txs = await get(`accounts/${wallet}/transactions?limit=50`);
+  const txs = await get(`accounts/${wallet}/transactions?limit=100`);
   const listed = (await get(`compute-channels?agent=${wallet}&limit=20`))?.data;
   if (!Array.isArray(txs) || !txs.length || !Array.isArray(listed)) throw new Error('explorer answered without data');
   const since = lastGrantAt(txs, wallet);
   const details = [];
   for (const c of listed) if (c.status === 'settled' && c.updatedAt > since) details.push(await get(`compute-channels/${c.channelId}`));
   const paid = paidSince(details, since);
-  return { since, paid, earned: paid >= needed };
+  return { since, paid, granted: grantedSince(txs, wallet, Date.now() - 86_400_000), earned: needed > 0n && paid >= needed };
 }
