@@ -61,8 +61,9 @@ const maxEscrow = flopToRaw(env('LONG_MAX_ESCROW_FLOP', '1.5'));
 // and the faucet pays back 2x the gross spend settled since its last grant: at least 10 FLOP, at most 100 in 24 hours.
 const depositTarget = flopToRaw(env('SESSION_DEPOSIT_FLOP', '6'));
 const depositMin = flopToRaw(env('MIN_DEPOSIT_FLOP', '3'));
-// Gross spend per faucet grant; once this much has settled since the last grant, wait for the faucet.
-const spendPerGrant = flopToRaw(env('SPEND_PER_GRANT_FLOP', '10'));
+// Gross spend per faucet grant: three 6 FLOP sessions, whose refill (36) still fits the faucet's 100 FLOP per 24 hours.
+// Once this much has settled since the last grant, wait for the faucet.
+const spendPerGrant = flopToRaw(env('SPEND_PER_GRANT_FLOP', '16'));
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
 // FLOP the wallet always keeps (borrowed FLOP to pay back): no session is opened that could take the balance below it.
 const keepFloor = flopToRaw(env('MIN_KEEP_FLOP', '30'));
