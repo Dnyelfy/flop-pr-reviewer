@@ -28,7 +28,7 @@ const r = await claim({
   url: FAUCET + D10_AGENT_CLAIM_PATH, address, log,
   sign: (nonce) => hex(signer.sign(new TextEncoder().encode(d10AgentClaimMessage(address, nonce)))),
   deadline: Date.now() + WAIT_MINUTES * 60_000,
-  graceMs: 5 * 60_000, // inside both workflows' step timeouts
+  graceMs: 15 * 60_000, // inside both workflows' step timeouts (6 + 15 of 25 min, 40 + 15 of 58 min)
 });
 log(`outcome: ${r.outcome}${r.outcome === 'granted' ? ` ${r.body.amount} FLOP` : ''}`);
 summary(r.outcome === 'granted' ? `- faucet: **granted ${r.body.amount} FLOP**`

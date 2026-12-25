@@ -34,6 +34,10 @@ test('busy signs a new nonce; an unknown outcome repeats the original, also thro
   const n = calls.map((c) => c.nonce);
   assert.notEqual(n[0], n[1]); assert.ok(n.slice(1).every((x) => x === n[1]));
 });
+test('an empty gateway error does not end the reading, even past the deadline', async () => {
+  const { r, calls } = await run([pending, pending, [502, {}], [503, {}], pending, paid], 0.1);
+  assert.equal(r.outcome, 'granted'); assert.equal(calls.filter((c) => c.nonce).length, 1);
+});
 test('a lost status read falls back to the original request', async () => {
   const { r, calls } = await run([pending, [404, { error: 'unknown receipt' }], paid]);
   assert.equal(r.outcome, 'granted'); assert.equal(calls[2].nonce, calls[0].nonce);

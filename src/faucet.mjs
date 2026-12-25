@@ -40,9 +40,10 @@ export async function claim({ url, address, sign, deadline, graceMs = 0, log = (
         await sleep(wait);
         a = await ask(`${url}/status`, { headers, cache: 'no-store' });
         if (polls <= 3 || polls % 10 === 0 || a.status !== 202) log(`status ${polls}: HTTP ${a.status} ${redact(a.body).slice(0, 400)}`);
-        // Still pending, a busy edge, or a lost read: the claim stands, keep reading it.
-        if (a.status === 202 || a.status === 0 || a.status === 429 || (a.status === 503 && a.body.queue === 'busy')) continue;
-        break;
+        // Only a paid answer, a failed transfer or a 4xx ends the reading. Anything else (still pending, a busy edge,
+        // a gateway error, a lost read) says nothing about the claim, which stands.
+        const failed = a.status === 502 && a.body.reason === 'transfer_failed';
+        if (a.status === 200 || failed || (a.status >= 400 && a.status < 500 && a.status !== 408 && a.status !== 429)) break;
       }
       if (a.status === 502 && a.body.reason === 'transfer_failed') held = false;
     }
@@ -53,7 +54,8 @@ export async function claim({ url, address, sign, deadline, graceMs = 0, log = (
     if (unknown) held = true;
     if (!held && a.status !== 429 && a.status < 500 && a.body.retryable !== true) return { outcome: 'refused', status: a.status, body: a.body };
     const wait = ((a.retry > 0 ? a.retry : 30) + 3) * 1000;
-    if (now() + wait > deadline) return { outcome: held ? 'pending' : 'busy', status: a.status, body: a.body };
+    // An unknown outcome gets the grace time too: only this run can repeat the original request.
+    if (now() + wait > deadline + (held ? graceMs : 0)) return { outcome: held ? 'pending' : 'busy', status: a.status, body: a.body };
     await sleep(wait);
   }
 }
