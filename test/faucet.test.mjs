@@ -42,6 +42,14 @@ test('a lost status read falls back to the original request', async () => {
   const { r, calls } = await run([pending, [404, { error: 'unknown receipt' }], paid]);
   assert.equal(r.outcome, 'granted'); assert.equal(calls[2].nonce, calls[0].nonce);
 });
+test('a status route stuck on gateway errors falls back to the original request', async () => {
+  const bad = [502, {}];
+  const { r, calls } = await run([pending, bad, bad, bad, bad, pending, paid]);
+  assert.equal(r.outcome, 'granted');
+  const posts = calls.filter((c) => c.nonce);
+  assert.equal(posts.length, 2); assert.equal(posts[0].nonce, posts[1].nonce);
+});
+
 test('a failed transfer allows a new claim', async () => {
   const { calls } = await run([pending, [502, { reason: 'transfer_failed' }], paid]);
   assert.notEqual(calls[2].nonce, calls[0].nonce);

@@ -5,6 +5,9 @@ const RECEIPT = /^0x[0-9a-f]{32}$/;
 // Refusals that reserved nothing, so the next attempt may sign a new nonce.
 const NOTHING_RESERVED = new Set(['faucet_busy', 'signing_held', 'transfer_failed', 'transfer_preparation_failed']);
 
+// Gateway errors in a row after which the status route is given up on for the original request.
+const STUCK_READS = 4;
+
 export const redact = (body) => JSON.stringify(body, (k, v) =>
   (/token|ticket|bearer|signature|receipt/i.test(k) && typeof v === 'string' ? '<hidden>' : v));
 
@@ -34,6 +37,7 @@ export async function claim({ url, address, sign, deadline, graceMs = 0, log = (
     if (a.status === 202 && RECEIPT.test(a.body.receipt)) {
       held = true;
       const headers = { Authorization: `Bearer ${a.body.receipt}` };
+      let gatewayErrors = 0;
       for (let polls = 1; ; polls++) {
         const wait = Math.min(a.retry > 0 ? a.retry : 5, 30) * 1000;
         if (now() + wait > deadline + graceMs) return { outcome: 'pending', status: a.status, body: a.body };
@@ -43,7 +47,9 @@ export async function claim({ url, address, sign, deadline, graceMs = 0, log = (
         // Only a paid answer, a failed transfer or a 4xx ends the reading. Anything else (still pending, a busy edge,
         // a gateway error, a lost read) says nothing about the claim, which stands.
         const failed = a.status === 502 && a.body.reason === 'transfer_failed';
-        if (a.status === 200 || failed || (a.status >= 400 && a.status < 500 && a.status !== 408 && a.status !== 429)) break;
+        // A status route that keeps failing is stuck: repeat the original request, which cannot pay twice.
+        gatewayErrors = a.status >= 500 ? gatewayErrors + 1 : 0;
+        if (gatewayErrors >= STUCK_READS || a.status === 200 || failed || (a.status >= 400 && a.status < 500 && a.status !== 408 && a.status !== 429)) break;
       }
       if (a.status === 502 && a.body.reason === 'transfer_failed') held = false;
     }
