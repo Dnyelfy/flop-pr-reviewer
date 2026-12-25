@@ -68,7 +68,7 @@ const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
 // FLOP the wallet always keeps (borrowed FLOP to pay back): no session is opened that could take the balance below it.
 const keepFloor = flopToRaw(env('MIN_KEEP_FLOP', '30'));
 // Paid to the block author with the open, so it is not dropped while the network is busy.
-const openTip = flopToRaw(env('OPEN_TIP_FLOP', '0.12'));
+const openTip = flopToRaw(env('OPEN_TIP_FLOP', '0.25'));
 const maxFeeMultiplier = BigInt(env('MAX_FEE_MULTIPLIER', '100'));
 const maxDailyLoss = Number(env('MAX_DAILY_LOSS_FLOP', '40'));
 const ledgerFile = env('FLOP_LOSS_FILE', '.flop-loss/ledger.json');
@@ -242,11 +242,17 @@ async function main() {
       if (i) await sleep(20000);
       try { pace = await refillEarned(explorer, signer.address, spendPerGrant * 85n / 100n); } catch (e) { err = e; }
     }
-    if (!pace) { log(`cannot tell whether a refill is already earned (${String(err.message).slice(0, 80)}); not opening`); output('sessions=0'); return; }
-    log(`paid miners ${rawToFlop(pace.paid)} FLOP since the last faucet grant (${new Date(pace.since).toISOString()})`);
-    wanted = nextDeposit({ paid: pace.paid, granted: pace.granted, large: depositTarget, small: depositMin });
-    log(`faucet paid ${rawToFlop(pace.granted)} FLOP in the last 24 h; next deposit up to ${rawToFlop(wanted)} FLOP`);
-    if (pace.earned) { log('refill already earned; waiting for the faucet instead of opening another session'); output('sessions=0\nwaiting=1'); return; }
+    if (!pace && spendPerGrant > 0n) { log(`cannot tell whether a refill is already earned (${String(err.message).slice(0, 80)}); not opening`); output('sessions=0'); return; }
+    if (!pace) {
+      // Never waiting for a refill, the pace only sizes the deposit: work on with a small one.
+      log(`the faucet pace could not be read (${String(err.message).slice(0, 80)}); a small deposit this time`);
+      wanted = depositMin;
+    } else {
+      log(`paid miners ${rawToFlop(pace.paid)} FLOP since the last faucet grant (${new Date(pace.since).toISOString()})`);
+      wanted = nextDeposit({ paid: pace.paid, granted: pace.granted, large: depositTarget, small: depositMin });
+      log(`faucet paid ${rawToFlop(pace.granted)} FLOP in the last 24 h; next deposit up to ${rawToFlop(wanted)} FLOP`);
+      if (pace.earned) { log('refill already earned; waiting for the faucet instead of opening another session'); output('sessions=0\nwaiting=1'); return; }
+    }
   }
 
   // Model identity and this miner set's price from the gateway catalog; miners and endpoints from the directory.
@@ -312,10 +318,13 @@ async function main() {
       const cap = await reader.capacity(miner);
       if (!cap?.fits || !(cap.rate > 0n)) continue;
       const plan = planFor({ rate: cap.rate, cap: cap.cap ?? null, tariff, budget, turnGn, turnWallBlocks: 30n, maxBlocks: minBig(maxWindowBlocks, maxBare), tailBlocks });
-      if (plan) plans.push({ miner, endpoint, ms, identity, enclaveKey: proof.enclave_key, ...plan });
+      if (plan) plans.push({ miner, endpoint, ms, room: Number(cap.free / cap.rate), identity, enclaveKey: proof.enclave_key, ...plan });
     } catch { /* silent or unready miner: skip */ }
   }
-  plans.sort((a, b) => (b.gn > a.gn ? 1 : b.gn < a.gn ? -1 : a.ms - b.ms));
+  // An opening takes a minute or two to be included. A miner with one place left is often full by then, and the
+  // failed opening still costs its fee, so those with places to spare come first.
+  const spare = (p) => Math.min(p.room, 3);
+  plans.sort((a, b) => spare(b) - spare(a) || (b.gn > a.gn ? 1 : b.gn < a.gn ? -1 : a.ms - b.ms));
   // Keep only the miners whose recent channels settled. An unread record is no record: when the explorer stays
   // unreadable, buy nothing, since a miner picked blind can refuse the channel and strand its escrow.
   for (let round = 1; ; round++) {
@@ -336,7 +345,7 @@ async function main() {
     plans.splice(0, plans.length, ...kept);
     break;
   }
-  for (const p of plans.slice(0, 5)) log(`candidate ${p.miner.slice(0, 8)} ${new URL(p.endpoint).host} ${p.ms}ms settled ${p.record ? `${p.record.settled}/${p.record.closed}` : '?'} rate ${p.allow} window ${p.window} escrow ${rawToFlop(p.escrow)} FLOP, about ${p.turns} turns, ${p.gn} G_n, ~${rawToFlop(p.gn * voucherPerGn)} voucher`);
+  for (const p of plans.slice(0, 5)) log(`candidate ${p.miner.slice(0, 8)} ${new URL(p.endpoint).host} ${p.ms}ms room ${p.room} settled ${p.record ? `${p.record.settled}/${p.record.closed}` : '?'} rate ${p.allow} window ${p.window} escrow ${rawToFlop(p.escrow)} FLOP, about ${p.turns} turns, ${p.gn} G_n, ~${rawToFlop(p.gn * voucherPerGn)} voucher`);
   if (!plans.length) { log(`no miner fits a channel of at most ${rawToFlop(budget)} FLOP`); output('sessions=0'); await api.disconnect(); return; }
   // One channel, journaled to disk so a later run can reconcile it.
   // The SDK journal refuses directories that group or others can read.

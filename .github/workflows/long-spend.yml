@@ -142,7 +142,7 @@ jobs:
           if [ "$HALTED" = "1" ]; then echo "today's loss limit is reached; the chain stops until a run is started again"; exit 0; fi
           if [ "$SESSIONS" != "1" ]; then if [ -n "$STUCK" ]; then sleep 1200; elif [ -n "$WAITING" ]; then echo "waiting for the faucet refill"; sleep 600; else sleep 120; fi; fi
           OTHERS=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/long-spend.yml/runs?per_page=20" \
-            --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and (.status == \"queued\" or .status == \"in_progress\" or .status == \"waiting\" or .status == \"pending\"))] | length")
+            --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .head_branch == \"$GITHUB_REF_NAME\" and (.status == \"queued\" or .status == \"in_progress\" or .status == \"waiting\" or .status == \"pending\"))] | length")
           if [ "$OTHERS" != "0" ]; then echo "another run is already going"; exit 0; fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/long-spend.yml/dispatches" -f ref="$GITHUB_REF_NAME" \
             -f 'inputs[live]=true' -f "inputs[max_escrow]=${{ inputs.max_escrow }}" -f "inputs[window_blocks]=${{ inputs.window_blocks }}" -f 'inputs[chain]=true'
