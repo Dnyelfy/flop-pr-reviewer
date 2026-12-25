@@ -8,23 +8,13 @@ import { appendFileSync } from 'node:fs';
 import { encodeAddress } from '@polkadot/util-crypto';
 import { d10AgentClaimMessage, D10_AGENT_CLAIM_PATH, D10_FAUCET_GENESIS_HASH } from '@flop-labs/sdk';
 import { loadSigner } from '../src/flop.mjs';
+import { claim } from '../src/faucet.mjs';
 
 const FAUCET = (process.env.FLOP_FAUCET_URL || 'https://faucet.flop.network').replace(/\/$/, '');
 const WAIT_MINUTES = Number(process.env.FAUCET_WAIT_MINUTES || '20');
 const log = (m) => console.log(`[faucet] ${m}`);
 const summary = (m) => process.env.GITHUB_STEP_SUMMARY && appendFileSync(process.env.GITHUB_STEP_SUMMARY, m + '\n');
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const hex = (u8) => '0x' + Buffer.from(u8).toString('hex');
-
-/** Status-token-like fields of an answer, without printing their values. */
-function tokenOf(body) {
-  for (const k of ['statusToken', 'status_token', 'token', 'ticket', 'claimToken', 'claim_token', 'bearer']) {
-    if (typeof body?.[k] === 'string' && body[k]) return body[k];
-  }
-  return undefined;
-}
-
-const redact = (body) => JSON.stringify(body, (k, v) => (/token|ticket|bearer|signature/i.test(k) && typeof v === 'string' ? '<hidden>' : v));
 
 const signer = await loadSigner(process.env.FLOP_KEYSTORE ?? '', process.env.FLOP_KEY_PASSWORD ?? '');
 const address = encodeAddress(signer.publicKey, 42);
@@ -34,51 +24,13 @@ if (chain.network !== 'testnet' || String(chain.genesisHash).toLowerCase() !== D
   throw new Error(`faucet ${FAUCET} is not the Testnet faucet (network ${chain.network}, genesis ${chain.genesisHash})`);
 }
 
-const deadline = Date.now() + WAIT_MINUTES * 60_000;
-let attempt = 0;
-for (;;) {
-  attempt++;
-  const nonce = Date.now().toString();
-  const signature = hex(signer.sign(new TextEncoder().encode(d10AgentClaimMessage(address, nonce))));
-  const res = await fetch(FAUCET + D10_AGENT_CLAIM_PATH, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ address, nonce, signature, async: true }),
-    signal: AbortSignal.timeout(30_000),
-  });
-  const body = await res.json().catch(() => ({}));
-  log(`attempt ${attempt}: HTTP ${res.status} ${redact(body).slice(0, 600)}`);
-
-  if (res.ok || res.status === 202) {
-    const token = tokenOf(body);
-    if (!token) { summary(`- faucet: accepted (HTTP ${res.status}), no status token; check the balance later`); break; }
-    // Poll the queued claim until it settles or the wait runs out.
-    while (Date.now() < deadline) {
-      await sleep(15_000);
-      const s = await fetch(`${FAUCET}${D10_AGENT_CLAIM_PATH}/status`, {
-        headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000),
-      });
-      const st = await s.json().catch(() => ({}));
-      log(`status: HTTP ${s.status} ${redact(st).slice(0, 400)}`);
-      const state = String(st.status ?? st.state ?? '').toLowerCase();
-      if (/paid|final|done|complete|success|granted/.test(state) || st.tx_hash || st.txHash) {
-        summary(`- faucet: **granted** (${state || 'paid'})`);
-        process.exit(0);
-      }
-      if (/refus|reject|fail|denied|expired/.test(state)) {
-        summary(`- faucet: refused (${state}) ${st.reason ?? ''}`);
-        process.exit(1);
-      }
-    }
-    summary('- faucet: claim queued; not settled within the wait, check the balance later');
-    process.exit(0);
-  }
-
-  const retryAfter = Number(res.headers.get('retry-after') || body.retry_after_seconds || body.retryAfterSeconds || 30);
-  const retryable = res.status === 429 || res.status === 503 || body.retryable === true;
-  if (!retryable || Date.now() + retryAfter * 1000 > deadline) {
-    summary(`- faucet: not granted (HTTP ${res.status}, ${body.reason ?? body.error ?? 'no reason'})`);
-    process.exit(retryable ? 0 : 1);
-  }
-  await sleep((retryAfter + 3) * 1000);
-}
+const r = await claim({
+  url: FAUCET + D10_AGENT_CLAIM_PATH, address, log,
+  sign: (nonce) => hex(signer.sign(new TextEncoder().encode(d10AgentClaimMessage(address, nonce)))),
+  deadline: Date.now() + WAIT_MINUTES * 60_000,
+  graceMs: 5 * 60_000, // inside both workflows' step timeouts
+});
+log(`outcome: ${r.outcome}${r.outcome === 'granted' ? ` ${r.body.amount} FLOP` : ''}`);
+summary(r.outcome === 'granted' ? `- faucet: **granted ${r.body.amount} FLOP**`
+  : `- faucet: ${r.outcome} (HTTP ${r.status}, ${r.body.reason ?? r.body.error ?? 'no reason'})`);
+process.exit(r.outcome === 'refused' ? 1 : 0);

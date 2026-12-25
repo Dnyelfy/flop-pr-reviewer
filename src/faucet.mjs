@@ -1,0 +1,59 @@
+// The faucet's claim protocol, as the official SDK follows it: a claim that gets in answers HTTP 202 with a
+// `receipt`, which is the bearer token for <claim path>/status. While an outcome is unknown, only the ORIGINAL
+// request (same nonce and signature) may be repeated; a new nonce would start a second claim.
+const RECEIPT = /^0x[0-9a-f]{32}$/;
+// Refusals that reserved nothing, so the next attempt may sign a new nonce.
+const NOTHING_RESERVED = new Set(['faucet_busy', 'signing_held', 'transfer_failed', 'transfer_preparation_failed']);
+
+export const redact = (body) => JSON.stringify(body, (k, v) =>
+  (/token|ticket|bearer|signature|receipt/i.test(k) && typeof v === 'string' ? '<hidden>' : v));
+
+/**
+ * Claims until granted, refused, or out of time. `sign(nonce)` returns the hex signature.
+ * An accepted claim is followed for up to `graceMs` past the deadline rather than dropped.
+ * @returns {Promise<{outcome: 'granted'|'refused'|'pending'|'busy', status: number, body: object}>}
+ */
+export async function claim({ url, address, sign, deadline, graceMs = 0, log = () => {},
+  fetch = globalThis.fetch, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  const ask = async (target, init) => {
+    try {
+      const res = await fetch(target, { redirect: 'error', ...init, signal: AbortSignal.timeout(30_000) });
+      const body = await res.json().catch(() => ({}));
+      return { status: res.status, body: body ?? {}, retry: Number(res.headers.get('retry-after') || body?.retryAfterSeconds) };
+    } catch (e) {
+      return { status: 0, body: { error: String(e?.message ?? e) }, retry: NaN };
+    }
+  };
+  let request;            // the signed request being tried
+  let held = false;       // its outcome is unknown: do not replace it
+  for (let attempt = 1; ; attempt++) {
+    if (!held) { const nonce = now().toString(); request = { address, nonce, signature: await sign(nonce), async: true }; }
+    let a = await ask(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
+    log(`attempt ${attempt}: HTTP ${a.status} ${redact(a.body).slice(0, 600)}`);
+
+    if (a.status === 202 && RECEIPT.test(a.body.receipt)) {
+      held = true;
+      const headers = { Authorization: `Bearer ${a.body.receipt}` };
+      for (let polls = 1; ; polls++) {
+        const wait = Math.min(a.retry > 0 ? a.retry : 5, 30) * 1000;
+        if (now() + wait > deadline + graceMs) return { outcome: 'pending', status: a.status, body: a.body };
+        await sleep(wait);
+        a = await ask(`${url}/status`, { headers, cache: 'no-store' });
+        if (polls <= 3 || polls % 10 === 0 || a.status !== 202) log(`status ${polls}: HTTP ${a.status} ${redact(a.body).slice(0, 400)}`);
+        // Still pending, a busy edge, or a lost read: the claim stands, keep reading it.
+        if (a.status === 202 || a.status === 0 || a.status === 429 || (a.status === 503 && a.body.queue === 'busy')) continue;
+        break;
+      }
+      if (a.status === 502 && a.body.reason === 'transfer_failed') held = false;
+    }
+
+    if (a.status === 200 && a.body.success === true) return { outcome: 'granted', status: a.status, body: a.body };
+    const unknown = a.status === 0 || a.status === 408 || a.status === 202 || a.status === 200
+      || (a.status >= 500 && !NOTHING_RESERVED.has(a.body.reason));
+    if (unknown) held = true;
+    if (!held && a.status !== 429 && a.status < 500 && a.body.retryable !== true) return { outcome: 'refused', status: a.status, body: a.body };
+    const wait = ((a.retry > 0 ? a.retry : 30) + 3) * 1000;
+    if (now() + wait > deadline) return { outcome: held ? 'pending' : 'busy', status: a.status, body: a.body };
+    await sleep(wait);
+  }
+}
