@@ -19,7 +19,22 @@ const hex = (u8) => '0x' + Buffer.from(u8).toString('hex');
 const signer = await loadSigner(process.env.FLOP_KEYSTORE ?? '', process.env.FLOP_KEY_PASSWORD ?? '');
 const address = encodeAddress(signer.publicKey, 42);
 
-const chain = await (await fetch(`${FAUCET}/chain`, { signal: AbortSignal.timeout(20_000) })).json();
+const deadline = Date.now() + WAIT_MINUTES * 60_000;
+// While the faucet is down it names no network at all: wait for it here instead of ending the run, which would
+// only start the next one seconds later. A network it does name must be the Testnet.
+let chain;
+for (;;) {
+  let why;
+  try {
+    const res = await fetch(`${FAUCET}/chain`, { signal: AbortSignal.timeout(20_000) });
+    chain = await res.json().catch(() => ({}));
+    if (chain?.network || chain?.genesisHash) break;
+    why = `HTTP ${res.status} ${JSON.stringify(chain).slice(0, 200)}`;
+  } catch (e) { why = String(e.message ?? e); }
+  if (Date.now() + 60_000 > deadline) { log(`the faucet is down (${why}); giving up for now`); summary('- faucet: down'); process.exit(0); }
+  log(`the faucet is down (${why}); asking again in 60 s`);
+  await new Promise((r) => setTimeout(r, 60_000));
+}
 if (chain.network !== 'testnet' || String(chain.genesisHash).toLowerCase() !== D10_FAUCET_GENESIS_HASH) {
   throw new Error(`faucet ${FAUCET} is not the Testnet faucet (network ${chain.network}, genesis ${chain.genesisHash})`);
 }
@@ -27,7 +42,7 @@ if (chain.network !== 'testnet' || String(chain.genesisHash).toLowerCase() !== D
 const r = await claim({
   url: FAUCET + D10_AGENT_CLAIM_PATH, address, log,
   sign: (nonce) => hex(signer.sign(new TextEncoder().encode(d10AgentClaimMessage(address, nonce)))),
-  deadline: Date.now() + WAIT_MINUTES * 60_000,
+  deadline,
   graceMs: 15 * 60_000, // inside both workflows' step timeouts (6 + 15 of 25 min, 40 + 15 of 58 min)
 });
 log(`outcome: ${r.outcome}${r.outcome === 'granted' ? ` ${r.body.amount} FLOP` : ''}`);
