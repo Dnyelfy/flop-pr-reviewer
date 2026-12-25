@@ -65,8 +65,8 @@ const depositMin = flopToRaw(env('MIN_DEPOSIT_FLOP', '1.5'));
 const perGrant = env('SPEND_PER_GRANT_FLOP', '0');
 const spendPerGrant = Number(perGrant) > 0 ? flopToRaw(perGrant) : 0n;
 const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
-// FLOP the wallet always keeps (borrowed FLOP to pay back): no session is opened that could take the balance below it.
-const keepFloor = flopToRaw(env('MIN_KEEP_FLOP', '30'));
+// FLOP the wallet always keeps, enough for fees: no session is opened that could take the balance below it.
+const keepFloor = flopToRaw(env('MIN_KEEP_FLOP', '10'));
 // Paid to the block author with the open, so it is not dropped while the network is busy.
 const openTip = flopToRaw(env('OPEN_TIP_FLOP', '0.25'));
 const maxFeeMultiplier = BigInt(env('MAX_FEE_MULTIPLIER', '100'));
