@@ -323,7 +323,7 @@ async function main() {
   }
   // An opening takes a minute or two to be included. A miner with one place left is often full by then, and the
   // failed opening still costs its fee, so those with places to spare come first.
-  const spare = (p) => Math.min(p.room, 3);
+  const spare = (p) => Math.min(p.room, 10);
   plans.sort((a, b) => spare(b) - spare(a) || (b.gn > a.gn ? 1 : b.gn < a.gn ? -1 : a.ms - b.ms));
   // Keep only the miners whose recent channels settled. An unread record is no record: when the explorer stays
   // unreadable, buy nothing, since a miner picked blind can refuse the channel and strand its escrow.
