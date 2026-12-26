@@ -22,7 +22,7 @@ import { cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
 import { TESTNET_GENESIS, freeBalance, loadSigner, rpcList, stableEndpoint } from '../src/flop.mjs';
 import { fetchOfferRows } from '../src/discover.mjs';
 import { nextDeposit, refillEarned } from '../src/pace.mjs';
-import { withOpenTip, withPatientFinality } from '../src/tip.mjs';
+import { waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
 import { readLedger, runLoss } from './daily-spend.mjs';
 
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -414,6 +414,7 @@ async function main() {
   const questions = QUESTIONS[language] ?? QUESTIONS.en;
   const warm = envelope([{ role: 'user', content: language === 'tr' ? 'Merhaba, hazır mısın? Tek kelimeyle yanıt ver.' : 'Hello, are you ready? Answer in one word.' }], 16);
 
+  if (!(await waitFreshHead(api, { log }))) log('the finalized head is still behind; trying anyway');
   if (dry) {
     const quote = await session.previewTurn(warm);
     log(`dry run: opening would call ${quote?.method} with ${quote ? rawToFlop(quote.amount) : '?'} FLOP escrow on ${chosen.miner}`);

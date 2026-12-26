@@ -45,3 +45,20 @@ export async function withPatientFinality(fn, ms = 300000) {
   globalThis.setTimeout = Object.assign(patient, original);
   try { return await fn(); } finally { globalThis.setTimeout = original; }
 }
+
+/**
+ * Waits until the newest finalized block is at most `maxLagMs` old, for at most `forMs`. The SDK refuses to sign on
+ * a head older than 16 s; finality often falls behind that for a minute or two, which cost a whole run each time.
+ * False when it never caught up: the caller goes on and the SDK decides.
+ */
+export async function waitFreshHead(api, { maxLagMs = 6000, forMs = 240000, everyMs = 2000, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = () => {} } = {}) {
+  const until = now() + forMs;
+  for (let said = false; ; ) {
+    let lag = null;
+    try { lag = now() - Number((await (await api.at(await api.rpc.chain.getFinalizedHead())).query.timestamp.now()).toString()); } catch { /* a dropped connection: ask again */ }
+    if (lag !== null && Math.abs(lag) <= maxLagMs) return true;
+    if (now() >= until) return false;
+    if (!said) { log(`the finalized head is ${lag === null ? 'unreadable' : `${Math.round(lag / 1000)} s old`}; waiting for it to catch up`); said = true; }
+    await sleep(everyMs);
+  }
+}
