@@ -206,6 +206,17 @@ export function settleRecord(miner, nowMs = Date.now()) {
 export const settlesReliably = (r) => r.closed >= 5 && r.ratio >= 0.9 && r.lastPaidHours <= 6;
 
 /**
+ * Most spare places first (ten are plenty), since a nearly full miner can fill up before the open lands. Only miners
+ * that do at least 80% of the best one's work count first: the voucher follows the work, and it costs the same fee.
+ */
+export function rankPlans(plans) {
+  const best = plans.reduce((m, p) => (p.gn > m ? p.gn : m), 0n);
+  const slow = (p) => (p.gn * 10n < best * 8n ? 1 : 0);
+  const spare = (p) => Math.min(p.room, 10);
+  return [...plans].sort((a, b) => slow(a) - slow(b) || spare(b) - spare(a) || (b.gn > a.gn ? 1 : b.gn < a.gn ? -1 : a.ms - b.ms));
+}
+
+/**
  * How much compute a channel on this miner can be expected to settle: min(rate, cap) G_n per block over the window
  * less its tail, but no faster than one turn per `turnWallBlocks`. The window is as long as `budget` pays.
  */
@@ -323,8 +334,7 @@ async function main() {
   }
   // An opening takes a minute or two to be included. A miner with one place left is often full by then, and the
   // failed opening still costs its fee, so those with places to spare come first.
-  const spare = (p) => Math.min(p.room, 10);
-  plans.sort((a, b) => spare(b) - spare(a) || (b.gn > a.gn ? 1 : b.gn < a.gn ? -1 : a.ms - b.ms));
+  plans.splice(0, plans.length, ...rankPlans(plans));
   // Keep only the miners whose recent channels settled. An unread record is no record: when the explorer stays
   // unreadable, buy nothing, since a miner picked blind can refuse the channel and strand its escrow.
   for (let round = 1; ; round++) {
@@ -371,6 +381,8 @@ async function main() {
     const now = await cc.readMinerCapacity(api, miner, await api.rpc.chain.getBlockHash());
     if (!now?.fits) throw new Error('the miner filled up since it was planned');
   };
+  // Before verifying: a miner's signed proof expires within about a minute.
+  if (!(await waitFreshHead(api, { log }))) log('the finalized head is still behind; trying anyway');
   for (const plan of plans.slice(0, 6)) {
     try {
       await assertRoom(plan.miner);
@@ -414,7 +426,6 @@ async function main() {
   const questions = QUESTIONS[language] ?? QUESTIONS.en;
   const warm = envelope([{ role: 'user', content: language === 'tr' ? 'Merhaba, hazır mısın? Tek kelimeyle yanıt ver.' : 'Hello, are you ready? Answer in one word.' }], 16);
 
-  if (!(await waitFreshHead(api, { log }))) log('the finalized head is still behind; trying anyway');
   if (dry) {
     const quote = await session.previewTurn(warm);
     log(`dry run: opening would call ${quote?.method} with ${quote ? rawToFlop(quote.amount) : '?'} FLOP escrow on ${chosen.miner}`);

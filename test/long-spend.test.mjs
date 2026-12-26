@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { identityFromProof, planFor, turnMessages } from '../scripts/long-spend.mjs';
+import { identityFromProof, planFor, rankPlans, turnMessages } from '../scripts/long-spend.mjs';
 
 const H = 'ab'.repeat(32);
 
@@ -48,4 +48,11 @@ test('settleRecord counts settled against timed-out channels and the last paid j
   assert.equal(settlesReliably(r), true);
   assert.equal(settlesReliably(settleRecord({ ...miner, lastJob: { kind: 'paid', at: now - 10 * 3600e3 } }, now)), false);
   assert.equal(settlesReliably(settleRecord({ work: { recentSessions: [{ status: 'settled' }, { status: 'timedout' }] } }, now)), false);
+});
+
+test('rankPlans puts spare places first, but slow miners last', () => {
+  const plan = (id, room, gn, ms = 300) => ({ id, room, gn, ms });
+  const ids = rankPlans([plan('slow', 12, 15n), plan('tight', 5, 28n), plan('roomy', 12, 27n), plan('best', 11, 28n)]).map((p) => p.id);
+  assert.deepEqual(ids, ['best', 'roomy', 'tight', 'slow']);
+  assert.deepEqual(rankPlans([]), []);
 });
