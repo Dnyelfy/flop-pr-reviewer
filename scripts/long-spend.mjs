@@ -21,7 +21,7 @@ import { encodeAddress } from '@polkadot/util-crypto';
 import { cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
 import { TESTNET_GENESIS, freeBalance, loadSigner, rpcList, stableEndpoint } from '../src/flop.mjs';
 import { fetchOfferRows } from '../src/discover.mjs';
-import { nextDeposit, refillEarned } from '../src/pace.mjs';
+import { refillEarned } from '../src/pace.mjs';
 import { passOn, waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
 import { readLedger, runLoss } from './daily-spend.mjs';
 
@@ -59,9 +59,10 @@ const explorer = env('FLOPSCAN_URL', 'https://testnet.flopscan.io');
 const maxEscrow = flopToRaw(env('LONG_MAX_ESCROW_FLOP', '1.5'));
 // What one session deposits, and the least worth an open fee. The miner is paid the whole deposit (less the 15% split),
 // and the faucet pays back 2x the gross spend settled since its last grant: at least 10 FLOP, at most 100 in 24 hours.
-// Since 28 December miners refuse a larger deposit on a channel opened without their signed offer, and lock it.
-const depositTarget = flopToRaw(env('SESSION_DEPOSIT_FLOP', '1.5'));
-const depositMin = flopToRaw(env('MIN_DEPOSIT_FLOP', '1.5'));
+// Miners now serve channels opened with their signed offer, which names the deposit: 4.5 or 6 FLOP on most of them.
+// This is the most to accept; the cheapest offer of the chosen miner is taken.
+const depositTarget = flopToRaw(env('SESSION_DEPOSIT_FLOP', '6'));
+const depositMin = flopToRaw(env('MIN_DEPOSIT_FLOP', '4.5'));
 // Gross spend per faucet grant after which to wait for the faucet; 0 never waits: work until the floor below.
 const perGrant = env('SPEND_PER_GRANT_FLOP', '0');
 const spendPerGrant = Number(perGrant) > 0 ? flopToRaw(perGrant) : 0n;
@@ -69,8 +70,8 @@ const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
 // FLOP the wallet always keeps, enough for fees: no session is opened that could take the balance below it.
 const keepFloor = flopToRaw(env('MIN_KEEP_FLOP', '10'));
 // Paid to the block author with the open, so it is not dropped while the network is busy.
-// On 29 December full blocks left 1,700 opens queued, one in ten of them tipping 0.35 or more; 0.25 kept missing its 64 blocks.
-const openTip = flopToRaw(env('OPEN_TIP_FLOP', '0.4'));
+// On 29 December most opens that landed tipped 0.06-0.15.
+const openTip = flopToRaw(env('OPEN_TIP_FLOP', '0.25'));
 const maxFeeMultiplier = BigInt(env('MAX_FEE_MULTIPLIER', '100'));
 const maxDailyLoss = Number(env('MAX_DAILY_LOSS_FLOP', '40'));
 const ledgerFile = env('FLOP_LOSS_FILE', '.flop-loss/ledger.json');
@@ -78,12 +79,15 @@ const stateDir = env('FLOP_LONG_STATE', '.flop-long');
 // Window in blocks (the runtime counts 1 s blocks; real blocks take about 1.75 s, so 2400 is about 70 minutes).
 const maxWindowBlocks = BigInt(env('LONG_WINDOW_BLOCKS', '2400'));
 const minWindowBlocks = 900n;
+// The longest offer to accept: 4,800 one-second runtime blocks are the longest seen.
+const maxOfferSeconds = Number(env('MAX_OFFER_SECONDS', '4900'));
 const turnTimeoutSeconds = 300;
 const safetyBlocks = 40n;
 const closeBlocks = 100n;
 const maxTurnsWanted = Number(env('LONG_MAX_TURNS', '64'));
 const replyTokens = Number(env('LONG_REPLY_TOKENS', '512'));
-const codeChars = Number(env('LONG_CODE_CHARS', '42000'));
+// An offer allows about 20 turns, so each one carries much code: about 28k of the model's 40k tokens.
+const codeChars = Number(env('LONG_CODE_CHARS', '84000'));
 const historyChars = Number(env('LONG_HISTORY_CHARS', '9000'));
 const probeMiners = Number(env('LONG_PROBE_MINERS', '40'));
 const voucherPerGn = 20000000000n; // 2e-8 FLOP per G_n (testnet voucher price)
@@ -246,8 +250,8 @@ async function main() {
   const ledger = readLedger(ledgerFile, day);
   log(`today's fee loss so far ${ledger.loss.toFixed(4)} FLOP (limit ${maxDailyLoss})${dry ? ' - dry run, nothing is bought' : ''}`);
   if (!dry && ledger.loss >= maxDailyLoss - 1) { log('daily loss limit reached; not opening'); output('halted=1\nsessions=0'); return; }
-  // Size the deposit by what the faucet can still pay back today, and wait for a refill if SPEND_PER_GRANT_FLOP says so.
-  let wanted = depositTarget;
+  // Wait for a refill if SPEND_PER_GRANT_FLOP says so.
+  const wanted = depositTarget;
   if (!dry) {
     let pace;
     let err;
@@ -257,13 +261,10 @@ async function main() {
     }
     if (!pace && spendPerGrant > 0n) { log(`cannot tell whether a refill is already earned (${String(err.message).slice(0, 80)}); not opening`); output('sessions=0'); return; }
     if (!pace) {
-      // Never waiting for a refill, the pace only sizes the deposit: work on with a small one.
-      log(`the faucet pace could not be read (${String(err.message).slice(0, 80)}); a small deposit this time`);
-      wanted = depositMin;
+      log(`the faucet pace could not be read (${String(err.message).slice(0, 80)}); going on`);
     } else {
       log(`paid miners ${rawToFlop(pace.paid)} FLOP since the last faucet grant (${new Date(pace.since).toISOString()})`);
-      wanted = nextDeposit({ paid: pace.paid, granted: pace.granted, large: depositTarget, small: depositMin });
-      log(`faucet paid ${rawToFlop(pace.granted)} FLOP in the last 24 h; next deposit up to ${rawToFlop(wanted)} FLOP`);
+      log(`faucet paid ${rawToFlop(pace.granted)} FLOP in the last 24 h`);
       if (pace.earned) { log('refill already earned; waiting for the faucet instead of opening another session'); output('sessions=0\nwaiting=1'); return; }
     }
   }
@@ -281,9 +282,10 @@ async function main() {
   const modelHash = entry?.['x-flop']?.model_hash ?? env('FLOP_MODEL_HASH', KNOWN_MODELS[model]?.hash ?? '');
   if (!modelHash) throw new Error(`no registry hash known for ${model}`);
   const context = entry?.context_length ?? KNOWN_MODELS[model]?.context ?? 32768;
-  const rows = (await fetchOfferRows(directory, { modelHash, pages: 5 })).filter((r) => r.offer?.modelHash === modelHash && /^https:\/\//.test(r.endpoint ?? ''));
+  const rows = (await fetchOfferRows(directory, { modelHash, pages: 5 })).filter((r) => r.offer?.modelHash === modelHash && /^https:\/\//.test(r.endpoint ?? '')
+    && BigInt(r.offer.minEscrow) <= wanted && r.routable !== false && r.capacity_fits !== false);
   const miners = [...new Map(rows.map((r) => [r.offer.miner, r.endpoint])).entries()].slice(0, probeMiners);
-  log(`${miners.length} miners serve ${model} with an HTTPS endpoint`);
+  log(`${miners.length} miners offer ${model} for at most ${rawToFlop(wanted)} FLOP`);
 
   const health = await stableEndpoint(rpc, 30000);
   if (!health.ok) { log(`no RPC endpoint is stable (${health.why}); not opening`); output('sessions=0'); return; }
@@ -362,7 +364,7 @@ async function main() {
   // One channel, journaled to disk so a later run can reconcile it.
   // The SDK journal refuses directories that group or others can read.
   for (const d of [stateDir, `${stateDir}/sessions`, `${stateDir}/payers`]) { mkdirSync(d, { recursive: true, mode: 0o700 }); chmodSync(d, 0o700); }
-  const submitter = new cc.FlopChainSubmitter(withOpenTip(api, openTip, { log, share: (hex) => passOn(endpoints.slice(1), hex) }), signer, true);
+  const submitter = new cc.FlopChainSubmitter(withOpenTip(api, openTip, { log, share: (hex) => passOn(endpoints, hex, { log }) }), signer, true);
   const journal = new cc.FileSpendJournal(`${stateDir}/sessions`, TESTNET_GENESIS, submitter.payer, { payersRoot: `${stateDir}/payers` });
   await journal.acquire();
   let prior;
@@ -376,25 +378,32 @@ async function main() {
     return cc.worstCaseTurnGn(p, context, envelope) + ceilDiv(attention * (tokens * tokens / 2n + out * tokens + out * out / 2n), 1000000n);
   };
   // Verifying a miner buys nothing; one that turned unready since the probe is skipped for the next.
-  let chosen, price, runtime, session;
+  let chosen, price, runtime, session, quote;
   // The plans read finalized state, minutes before the opening; a miner filled up since then fails the opening
   // on chain and still costs its fee. So the newest block is asked again, last of all right before signing.
   const assertRoom = async (miner) => {
     const now = await cc.readMinerCapacity(api, miner, await api.rpc.chain.getBlockHash());
     if (!now?.fits) throw new Error('the miner filled up since it was planned');
   };
+  let version = cc.CHAT_TURN_VERSION;
+  const envelope = (messages, max) => ({ version, model, messages, max_tokens: max });
+  const warm = envelope([{ role: 'user', content: language === 'tr' ? 'Merhaba, hazır mısın? Tek kelimeyle yanıt ver.' : 'Hello, are you ready? Answer in one word.' }], 16);
   // Before verifying: a miner's signed proof expires within about a minute.
   if (!(await waitFreshHead(api, { log }))) log('the finalized head is still behind; trying anyway');
-  for (const plan of plans.slice(0, 6)) {
+  for (const plan of plans.slice(0, 10)) {
     try {
+      session = undefined;
       await assertRoom(plan.miner);
       price = (() => { try { if (!entry) throw new Error('no catalog'); return cc.directModelFromCatalog(entry, plan.miner).price; } catch { return { prompt: { num: gnPerToken, scale: 1n }, completion: { num: gnPerToken, scale: 1n } }; } })();
-      runtime = await cc.createLongSessionRuntime({ api, endpoint: plan.endpoint, miner: plan.miner, turnTimeoutSeconds });
+      runtime = await cc.createLongSessionRuntime({ api, endpoint: plan.endpoint, miner: plan.miner, turnTimeoutSeconds, indexerUrl: directory });
+      // Without an offer the SDK would open anyway, and the miner may then refuse to serve the paid channel: with no
+      // price for such an opening it refuses to buy one, also when the offer is gone by the time of signing.
+      runtime = { ...runtime, unconsented: null };
       session = await cc.LongSession.open({
         api, submitter, journal, miner: plan.miner, endpoint: plan.endpoint, modelIdentity: plan.identity,
-        windowSeconds: Number(plan.window), maxLockSeconds: Number(plan.window) + 2,
+        windowSeconds: Number(plan.window), maxLockSeconds: maxOfferSeconds, minOfferWindowSeconds: Number(minWindowBlocks),
         maxTurns: Math.min(maxTurnsWanted, runtime.maxSettlementTurns), turnTimeoutSeconds,
-        maxChannelPlanck: deposit, minChannelPlanck: deposit, topUpPlanck: 'required',
+        maxChannelPlanck: deposit, topUpPlanck: 'required',
         budgetPlanck: prior + deposit, maxFeeMultiplierRaw: maxFeeMultiplier * 10n ** 18n,
         worstCaseTurnGn: (envelope) => worstGn(price, envelope),
         enclaveKey: hexBytes(plan.enclaveKey), runtime,
@@ -407,10 +416,13 @@ async function main() {
           opens++;
         },
       });
+      quote = await session.previewTurn(warm);
+      if (!/WithOffer|WithProfiledOffer/.test(quote?.method ?? '')) throw new Error('no signed offer from it right now');
       chosen = plan;
       break;
     } catch (err) {
       log(`skipping ${plan.miner.slice(0, 8)} (${new URL(plan.endpoint).host}): ${String(err.message).slice(0, 120)}`);
+      await session?.close().catch(() => {});
     }
   }
   if (!chosen) { log('no candidate miner verified; nothing was bought'); output('sessions=0'); await api.disconnect(); return; }
@@ -422,14 +434,12 @@ async function main() {
       return arch?.isSome === true && (await at.query.meteringVerifier.hybridProfiles(arch.unwrap()))?.isSome === true;
     } catch { return false; }
   })();
-  const version = structured ? cc.STRUCTURED_CHAT_TURN_VERSION : cc.CHAT_TURN_VERSION;
-  const envelope = (messages, max) => ({ version, model, messages, max_tokens: max });
+  version = structured ? cc.STRUCTURED_CHAT_TURN_VERSION : cc.CHAT_TURN_VERSION;
+  warm.version = version;
   const system = SYSTEM[language] ?? SYSTEM.en;
   const questions = QUESTIONS[language] ?? QUESTIONS.en;
-  const warm = envelope([{ role: 'user', content: language === 'tr' ? 'Merhaba, hazır mısın? Tek kelimeyle yanıt ver.' : 'Hello, are you ready? Answer in one word.' }], 16);
 
   if (dry) {
-    const quote = await session.previewTurn(warm);
     log(`dry run: opening would call ${quote?.method} with ${quote ? rawToFlop(quote.amount) : '?'} FLOP escrow on ${chosen.miner}`);
     const first = envelope(turnMessages({ system, code, first: { question: questions[0] }, pairs: [], question: null, historyBudget: historyChars }), replyTokens);
     log(`dry run: a full turn is ${cc.encodeChatTurnEnvelope(first).length} bytes, worst case ${worstGn(price, first)} G_n`);
@@ -483,12 +493,16 @@ async function main() {
   };
   let ended = 'turns done';
   let refused = false;
+  let escrow = quote.amount;
   try {
-    log(`opening on ${chosen.miner} (${new URL(chosen.endpoint).host}): deposit ${rawToFlop(deposit)} FLOP (reservation ${rawToFlop(chosen.escrow)}), window ${chosen.window} blocks`);
+    log(`opening on ${chosen.miner} (${new URL(chosen.endpoint).host}): ${quote.method}, deposit ${rawToFlop(quote.amount)} FLOP`);
     const hello = await withPatientFinality(() => send(0, warm));
     log(`channel ${channelId} open; warm-up reply: ${hello.slice(0, 60) || '-'}`);
     output(`stuck=${channelId}`);
-    for (let k = 1; k < Math.min(maxTurnsWanted, runtime.maxSettlementTurns) - 1; k++) {
+    escrow = session.live?.escrow ?? escrow;
+    const channelTurns = Math.min(maxTurnsWanted, runtime.maxSettlementTurns, session.live?.maxTurns ?? 20);
+    log(`the channel holds ${rawToFlop(escrow)} FLOP and takes ${channelTurns} turns`);
+    for (let k = 1; k < channelTurns; k++) {
       if (!(await throughDrops(api, 'pace', () => waitFor(agg + lastGn)))) { ended = 'window full'; break; }
       const question = k === 1 ? null : questions[(k - 1) % questions.length];
       const msgs = turnMessages({ system, code, first, pairs, question, historyBudget: historyChars });
@@ -496,7 +510,7 @@ async function main() {
       const answer = await send(k, envelope(msgs, replyTokens));
       if (k === 1) first = { question: questions[0], answer }; else pairs.push({ question, answer });
       report.push(`**${k === 1 ? questions[0] : question}**\n\n${answer}\n`);
-      log(`turn ${k}: ${lastGn} G_n max, total ${agg} G_n (~${rawToFlop(minBig(agg * voucherPerGn, deposit))} voucher), ${Math.round((Date.now() - t0) / 1000)} s`);
+      log(`turn ${k}: ${lastGn} G_n max, total ${agg} G_n (~${rawToFlop(minBig(agg * voucherPerGn, escrow))} voucher), ${Math.round((Date.now() - t0) / 1000)} s`);
     }
   } catch (err) {
     ended = `stopped: ${String(err.message).slice(0, 900)}`;
@@ -531,10 +545,10 @@ async function main() {
   await sleep(20000);
   const endRaw = await balanceRaw().catch(() => startRaw);
   // Settled: the escrow (the reservation floor) went to the miner. Not settled: it counts as lost until refunded.
-  const paidFlop = settled ? Number(rawToFlop(deposit)) : 0;
+  const paidFlop = settled ? Number(rawToFlop(escrow)) : 0;
   const loss = runLoss(Number(rawToFlop(startRaw)), Number(rawToFlop(endRaw)), paidFlop);
   try { mkdirSync(dirname(ledgerFile), { recursive: true }); writeFileSync(ledgerFile, JSON.stringify({ day, loss: ledger.loss + loss })); } catch {}
-  const voucher = settled ? rawToFlop(minBig(agg * voucherPerGn, deposit)) : '0 (not settled yet)';
+  const voucher = settled ? rawToFlop(minBig(agg * voucherPerGn, escrow)) : '0 (not settled yet)';
   log(`done (${ended}): ${turns} turns, ${agg} G_n, about ${voucher} voucher; balance ${rawToFlop(startRaw)} -> ${rawToFlop(endRaw)} FLOP, fee loss ${loss.toFixed(4)} FLOP`);
   output(`sessions=${settled ? 1 : 0}\nremaining=${rawToFlop(endRaw)}${refused ? '\nhalted=1' : ''}`);
   summary(`## Multi-turn review on FLOP\n\n- miner \`${chosen.miner}\`\n- channel \`${channelId ?? '-'}\`\n- ${turns} turns, ${agg} G_n, about ${voucher} voucher\n- ${ended}\n\n${report.join('\n')}`);

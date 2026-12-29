@@ -23,7 +23,7 @@ async function finalizedIn(api, txHash, height) {
 }
 
 /** Hands the signed bytes to every other RPC node too. The same transaction can land only once, whoever passes it on. */
-export async function passOn(urls, hex, { Provider = WsProvider, forMs = 8000 } = {}) {
+export async function passOn(urls, hex, { Provider = WsProvider, forMs = 8000, log = () => {} } = {}) {
   await Promise.all(urls.map(async (url) => {
     let ws;
     let timer;
@@ -32,7 +32,10 @@ export async function passOn(urls, hex, { Provider = WsProvider, forMs = 8000 } 
       ws.on('error', () => {});
       const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('slow node')), forMs); });
       await Promise.race([(async () => { await ws.connect(); await ws.isReady; await ws.send('author_submitExtrinsic', [hex]); })(), late]);
-    } catch { /* it has the transaction already, or it is down */ } finally {
+    } catch (err) {
+      // "Already imported" and the like only mean the node has it; a refusal says why the open cannot land.
+      if (/invalid|1010|1012/i.test(String(err?.message))) log(`${new URL(url).host} refused the transaction: ${String(err.message).slice(0, 160)}`);
+    } finally {
       clearTimeout(timer);
       await ws?.disconnect().catch(() => {});
     }
