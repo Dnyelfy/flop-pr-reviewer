@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { passOn, sendChecked, waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
+import { passOn, queuedOfferNonces, sendChecked, waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
 
 const fakeApi = () => {
   const make = (method) => (...args) => ({ method, args, signAsync(signer, options) { this.signed = { signer, options }; return this; } });
@@ -94,4 +94,10 @@ test('passOn hands the bytes to every node and survives one that fails', async (
   }
   await passOn(['down', 'a', 'b'], '0x1', { Provider });
   assert.deepEqual(sent, [['a', 'author_submitExtrinsic', '0x1'], ['b', 'author_submitExtrinsic', '0x1']]);
+});
+
+test('queuedOfferNonces lists the offers that waiting openings use', async () => {
+  const x = (section, method, nonce) => ({ method: { section, method, args: [{ nonce: { toString: () => nonce } }] } });
+  const api = { rpc: { author: { pendingExtrinsics: async () => [x('computeChannel', 'openChannelWithProfiledOffer', '7'), x('computeChannel', 'timeout', '8'), x('utility', 'batchAll', '9')] } } };
+  assert.deepEqual([...(await queuedOfferNonces(api))], ['7']);
 });

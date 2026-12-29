@@ -22,7 +22,7 @@ import { cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
 import { TESTNET_GENESIS, freeBalance, loadSigner, rpcList, stableEndpoint } from '../src/flop.mjs';
 import { fetchOfferRows } from '../src/discover.mjs';
 import { refillEarned } from '../src/pace.mjs';
-import { passOn, waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
+import { passOn, queuedOfferNonces, waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
 import { readLedger, runLoss } from './daily-spend.mjs';
 
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -79,6 +79,7 @@ const stateDir = env('FLOP_LONG_STATE', '.flop-long');
 // Window in blocks (the runtime counts 1 s blocks; real blocks take about 1.75 s, so 2400 is about 70 minutes).
 const maxWindowBlocks = BigInt(env('LONG_WINDOW_BLOCKS', '2400'));
 const minWindowBlocks = 900n;
+const maxOpenTries = Number(env('MAX_OPEN_TRIES', '8'));
 // The longest offer to accept: 4,800 one-second runtime blocks are the longest seen.
 const maxOfferSeconds = Number(env('MAX_OFFER_SECONDS', '4900'));
 const turnTimeoutSeconds = 300;
@@ -366,9 +367,11 @@ async function main() {
   for (const d of [stateDir, `${stateDir}/sessions`, `${stateDir}/payers`]) { mkdirSync(d, { recursive: true, mode: 0o700 }); chmodSync(d, 0o700); }
   const submitter = new cc.FlopChainSubmitter(withOpenTip(api, openTip, { log, share: (hex) => passOn(endpoints, hex, { log }) }), signer, true);
   const journal = new cc.FileSpendJournal(`${stateDir}/sessions`, TESTNET_GENESIS, submitter.payer, { payersRoot: `${stateDir}/payers` });
-  await journal.acquire();
-  let prior;
-  try { await journal.clearTerminal(); prior = BigInt(journal.budgetDebit()); } finally { await journal.release(); }
+  const debited = async () => {
+    await journal.acquire();
+    try { await journal.clearTerminal(); return BigInt(journal.budgetDebit()); } finally { await journal.release(); }
+  };
+  let prior = 0n;
   let opens = 0;
   // The SDK's worst case counts tokens only; the miner's meter adds attention over the context, so add it too
   // (taking the request's bytes as its prompt tokens, an over-count).
@@ -388,9 +391,16 @@ async function main() {
   let version = cc.CHAT_TURN_VERSION;
   const envelope = (messages, max) => ({ version, model, messages, max_tokens: max });
   const warm = envelope([{ role: 'user', content: language === 'tr' ? 'Merhaba, hazır mısın? Tek kelimeyle yanıt ver.' : 'Hello, are you ready? Answer in one word.' }], 16);
+  /** Verifies the next planned miner that has a signed offer to take; false when none is left. Buys nothing. */
+  const queue = plans.slice(0, 15);
+  const pickNext = async () => {
+  chosen = undefined;
+  opens = 0;
+  prior = await debited();
   // Before verifying: a miner's signed proof expires within about a minute.
   if (!(await waitFreshHead(api, { log }))) log('the finalized head is still behind; trying anyway');
-  for (const plan of plans.slice(0, 10)) {
+  while (queue.length) {
+    const plan = queue.shift();
     try {
       session = undefined;
       await assertRoom(plan.miner);
@@ -398,7 +408,14 @@ async function main() {
       runtime = await cc.createLongSessionRuntime({ api, endpoint: plan.endpoint, miner: plan.miner, turnTimeoutSeconds, indexerUrl: directory });
       // Without an offer the SDK would open anyway, and the miner may then refuse to serve the paid channel: with no
       // price for such an opening it refuses to buy one, also when the offer is gone by the time of signing.
-      runtime = { ...runtime, unconsented: null };
+      // Offers are listed for everyone, and the second to use one pays the fee for nothing: leave out those already
+      // in the transaction queue, and take the rest in random order.
+      const { offers, requestOffer } = runtime;
+      const unclaimed = async (list) => {
+        const taken = await queuedOfferNonces(api).catch(() => new Set());
+        return list.filter(({ offer }) => !taken.has(String(offer.nonce))).map((o) => [Math.random(), o]).sort((a, b) => a[0] - b[0]).map(([, o]) => o);
+      };
+      runtime = { ...runtime, unconsented: null, offers: async (id) => unclaimed(await offers(id)), requestOffer: async () => unclaimed(await requestOffer()) };
       session = await cc.LongSession.open({
         api, submitter, journal, miner: plan.miner, endpoint: plan.endpoint, modelIdentity: plan.identity,
         windowSeconds: Number(plan.window), maxLockSeconds: maxOfferSeconds, minOfferWindowSeconds: Number(minWindowBlocks),
@@ -419,13 +436,15 @@ async function main() {
       quote = await session.previewTurn(warm);
       if (!/WithOffer|WithProfiledOffer/.test(quote?.method ?? '')) throw new Error('no signed offer from it right now');
       chosen = plan;
-      break;
+      return true;
     } catch (err) {
       log(`skipping ${plan.miner.slice(0, 8)} (${new URL(plan.endpoint).host}): ${String(err.message).slice(0, 120)}`);
       await session?.close().catch(() => {});
     }
   }
-  if (!chosen) { log('no candidate miner verified; nothing was bought'); output('sessions=0'); await api.disconnect(); return; }
+  return false;
+  };
+  if (!(await pickNext())) { log('no candidate miner verified; nothing was bought'); output('sessions=0'); await api.disconnect(); return; }
   log(`verified ${chosen.miner} (${new URL(chosen.endpoint).host})`);
   const structured = await (async () => {
     try {
@@ -474,7 +493,7 @@ async function main() {
       await sleep(Math.min(60000, Number(readyAt - block) * 1200));
     }
   };
-  const runId = `${chosen.miner.slice(0, 8)}-${Date.now()}`;
+  let runId = `${chosen.miner.slice(0, 8)}-${Date.now()}`;
   const send = async (k, env) => {
     for (let tries = 1; ; tries++) {
       try {
@@ -495,8 +514,25 @@ async function main() {
   let refused = false;
   let escrow = quote.amount;
   try {
-    log(`opening on ${chosen.miner} (${new URL(chosen.endpoint).host}): ${quote.method}, deposit ${rawToFlop(quote.amount)} FLOP`);
-    const hello = await withPatientFinality(() => send(0, warm));
+    // About every second opening waits in the full queue until its 64 blocks are over. That costs nothing, so the
+    // next miner is tried at once, but only when the wallet and the journal both show that nothing was opened.
+    let hello;
+    for (let attempt = 1, burnt = 0; ; attempt++) {
+      const before = await throughDrops(api, 'balance', balanceRaw);
+      log(`opening on ${chosen.miner} (${new URL(chosen.endpoint).host}): ${quote.method}, deposit ${rawToFlop(quote.amount)} FLOP`);
+      try { hello = await withPatientFinality(() => send(0, warm)); break; } catch (err) {
+        const message = String(err.message);
+        if (/OfferNonceUsed/.test(message)) burnt++;
+        if (channelId || attempt >= maxOpenTries || burnt >= 2 || !/outcome unconfirmed|OfferNonceUsed|no unconsented open constants/.test(message)) throw err;
+        log(`not opened (${message.slice(0, 110)})`);
+        const done = await session.close();
+        const gone = before - await throughDrops(api, 'balance', balanceRaw);
+        if (done.unresolved.length || gone >= quote.amount) throw err;
+        if (!(await pickNext())) throw new Error('no other miner has an offer to take now');
+        runId = `${chosen.miner.slice(0, 8)}-${Date.now()}`;
+      }
+    }
+    escrow = quote.amount;
     log(`channel ${channelId} open; warm-up reply: ${hello.slice(0, 60) || '-'}`);
     output(`stuck=${channelId}`);
     escrow = session.live?.escrow ?? escrow;

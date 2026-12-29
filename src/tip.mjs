@@ -42,6 +42,15 @@ export async function passOn(urls, hex, { Provider = WsProvider, forMs = 8000, l
   }));
 }
 
+/** The nonces of the miners' offers that a transaction waiting in the node's queue already uses, as strings. */
+export async function queuedOfferNonces(api) {
+  const used = new Set();
+  for (const x of await api.rpc.author.pendingExtrinsics()) {
+    if (x.method.section === 'computeChannel' && /^openChannelWith/.test(x.method.method)) used.add(x.method.args[0].nonce.toString());
+  }
+  return used;
+}
+
 /**
  * A `send` that goes by the finalized blocks, not by one RPC node. A lagging node can keep a transaction to itself, or
  * call it "Invalid" when another node put it in a block; giving up then strands the deposit. So the signed bytes go to
