@@ -530,7 +530,7 @@ async function main() {
       try { hello = await withPatientFinality(() => send(0, warm)); break; } catch (err) {
         const message = String(err.message);
         if (/OfferNonceUsed/.test(message)) burnt++;
-        if (channelId || attempt >= maxOpenTries || burnt >= 2 || !/outcome unconfirmed|OfferNonceUsed|no unconsented open constants/.test(message)) throw err;
+        if (channelId || attempt >= maxOpenTries || burnt >= 1 || !/outcome unconfirmed|OfferNonceUsed|no unconsented open constants/.test(message)) throw err;
         log(`not opened (${message.slice(0, 110)})`);
         const done = await session.close();
         const gone = before - await throughDrops(api, 'balance', balanceRaw);
