@@ -1,27 +1,26 @@
-// Spends nothing, needs no key: which signed opening offers miners give, listed and on request.
 import '../src/ua.mjs';
-import { computeChannel as cc } from '@flop-labs/sdk';
 import { ApiPromise, WsProvider } from '@polkadot/api';
-import { fetchOfferRows } from '../src/discover.mjs';
-const H = '0x4f8fcb1427199f8eaeaab751b6df123366a5792d021a695223c2c78e9e2634ce';
-const dir = 'https://flopmesh.com';
-const rows = (await fetchOfferRows(dir, { modelHash: H, pages: 5 })).filter((r) => r.offer?.modelHash === H);
-const api = await ApiPromise.create({ provider: new WsProvider(['wss://flop-testnet-rpc.publicnode.com', 'wss://flop-testnet-rpc.rubynodes.io'], 2500), noInitWarn: true });
-const head = (await api.rpc.chain.getHeader()).number.toNumber();
-const F = (x) => Number(BigInt(x)) / 1e18;
-const tally = {};
-for (const r of rows) { const o = r.offer; const k = `escrow ${F(o.minEscrow)} dur ${o.maxDuration ?? o.sla?.maxDuration} turns ${o.maxTurns ?? o.sla?.maxTurns} fee ${o.feeProfile} https ${/^https/.test(r.endpoint ?? '')} live ${Number(o.expiry) > head}`; tally[k] = (tally[k] ?? 0) + 1; }
-console.log('[offer] listed', rows.length, 'head', head);
-for (const [k, n] of Object.entries(tally).sort((a, b) => b[1] - a[1]).slice(0, 40)) console.log('[offer]', n, k);
-if (rows[0]) console.log('[offer] sample', JSON.stringify(rows[0]).slice(0, 1500));
-const miners = [...new Map(rows.filter((r) => /^https/.test(r.endpoint ?? '')).map((r) => [r.offer.miner, r.endpoint])).entries()].slice(0, 45);
-await Promise.all(miners.map(async ([miner, endpoint]) => {
+const urls = ['wss://flop-testnet-rpc.publicnode.com', 'wss://flop-testnet-rpc.rubynodes.io', 'wss://testnet.flop.network'];
+const F = 1e18;
+await Promise.all(urls.map(async (u) => {
+  const out = [];
   try {
-    const rt = await cc.createLongSessionRuntime({ api, endpoint, miner, turnTimeoutSeconds: 300 });
-    const cap = await rt.capacity(miner).catch(() => null);
-    const got = await rt.requestOffer();
-    const raw = got.length ? null : await fetch(`${endpoint}/session/offer`, { method: 'POST', signal: AbortSignal.timeout(10000) }).then(async (r) => `${r.status} ${(await r.text()).slice(0, 160)}`).catch((e) => e.message);
-    console.log('[offer] ask', miner.slice(0, 8), new URL(endpoint).host, 'fits', cap?.fits, 'rate', String(cap?.rate), got.length ? got.map(({ offer: o }) => `escrow ${F(o.minEscrow)} dur ${o.maxDuration} turns ${o.maxTurns} fee ${o.feeProfile} left ${Number(o.expiry) - head}`).join(' | ') : raw);
-  } catch (e) { console.log('[offer] ask', miner.slice(0, 8), e.message.slice(0, 120)); }
+    const api = await Promise.race([ApiPromise.create({ provider: new WsProvider(u, 2500), noInitWarn: true }), new Promise((_, n) => setTimeout(() => n(new Error('no connection')), 45000))]);
+    for (let round = 0; round < 3; round++) {
+      const line = {};
+      const t = async (k, f) => { try { line[k] = await Promise.race([f(), new Promise((_, n) => setTimeout(() => n(new Error('slow')), 20000))]); } catch (e) { line[k] = `ERR ${String(e.message).slice(0, 90)}`; } };
+      await t('health', async () => (await api.rpc.system.health()).toJSON());
+      await t('best', async () => (await api.rpc.chain.getHeader()).number.toNumber());
+      await t('fin', async () => (await api.rpc.chain.getHeader(await api.rpc.chain.getFinalizedHead())).number.toNumber());
+      await t('lag', async () => Date.now() - Number((await api.query.timestamp.now()).toString()));
+      await t('pending', async () => { const p = await api.rpc.author.pendingExtrinsics(); const o = p.filter((x) => x.method.section === 'computeChannel' && x.method.method.startsWith('open')); const tips = o.map((x) => Number(x.tip.toString()) / F).sort((a, b) => a - b); return { all: p.length, opens: o.length, tips: [0, 0.25, 0.5, 0.75, 0.9, 1].map((q) => tips[Math.min(tips.length - 1, Math.floor(q * tips.length))]) }; });
+      await t('kinds', async () => { const p = await api.rpc.author.pendingExtrinsics(); const m = {}; const c = await api.rpc.chain.getHeader(); const now = c.number.toNumber(); const seen = {}; let mine = 0; for (const x of p) { const k = x.method.section + '.' + x.method.method; const e = (m[k] ??= { n: 0, tip25: 0, tip40: 0, tip60: 0, immortal: 0 }); const tip = Number(x.tip.toString()) / F; e.n++; if (tip > 0.25) e.tip25++; if (tip > 0.4) e.tip40++; if (tip > 0.6) e.tip60++; if (!x.era.isMortalEra) e.immortal++; if (k.endsWith('WithProfiledOffer')) { const o = x.method.args[0]; const id = o.miner.toString() + o.nonce.toString(); seen[id] = (seen[id] ?? 0) + 1; } } return { now, m, dupOffers: Object.values(seen).filter((n) => n > 1).length, offers: Object.keys(seen).length }; });
+      await t('block', async () => { const h = await api.rpc.chain.getBlockHash(); const b = await api.rpc.chain.getBlock(h); const w = (await (await api.at(h)).query.system.blockWeight()).toJSON(); const o = b.block.extrinsics.filter((x) => x.method.section === 'computeChannel' && x.method.method.startsWith('open')); return { n: b.block.extrinsics.length, bytes: b.block.encodedLength, w, tips: o.map((x) => Number(x.tip.toString()) / F).sort((a, b) => a - b), eras: o.slice(0, 5).map((x) => x.era.toHuman()) }; });
+      out.push(line);
+      await new Promise((r) => setTimeout(r, 6000));
+    }
+    if (u.includes('publicnode')) console.log('LIMITS', JSON.stringify(api.consts.system.blockWeights.toJSON()), JSON.stringify(api.consts.system.blockLength.toJSON()));
+  } catch (e) { out.push(e.message); }
+  for (const l of out) console.log('PROBE', u, JSON.stringify(l));
 }));
 process.exit(0);
