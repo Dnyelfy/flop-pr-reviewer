@@ -69,7 +69,8 @@ const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
 // FLOP the wallet always keeps, enough for fees: no session is opened that could take the balance below it.
 const keepFloor = flopToRaw(env('MIN_KEEP_FLOP', '10'));
 // Paid to the block author with the open, so it is not dropped while the network is busy.
-const openTip = flopToRaw(env('OPEN_TIP_FLOP', '0.25'));
+// On 29 December full blocks left 1,700 opens queued, one in ten of them tipping 0.35 or more; 0.25 kept missing its 64 blocks.
+const openTip = flopToRaw(env('OPEN_TIP_FLOP', '0.4'));
 const maxFeeMultiplier = BigInt(env('MAX_FEE_MULTIPLIER', '100'));
 const maxDailyLoss = Number(env('MAX_DAILY_LOSS_FLOP', '40'));
 const ledgerFile = env('FLOP_LOSS_FILE', '.flop-loss/ledger.json');
