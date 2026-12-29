@@ -59,7 +59,8 @@ const explorer = env('FLOPSCAN_URL', 'https://testnet.flopscan.io');
 const maxEscrow = flopToRaw(env('LONG_MAX_ESCROW_FLOP', '1.5'));
 // What one session deposits, and the least worth an open fee. The miner is paid the whole deposit (less the 15% split),
 // and the faucet pays back 2x the gross spend settled since its last grant: at least 10 FLOP, at most 100 in 24 hours.
-const depositTarget = flopToRaw(env('SESSION_DEPOSIT_FLOP', '6'));
+// Since 28 December miners refuse a larger deposit on a channel opened without their signed offer, and lock it.
+const depositTarget = flopToRaw(env('SESSION_DEPOSIT_FLOP', '1.5'));
 const depositMin = flopToRaw(env('MIN_DEPOSIT_FLOP', '1.5'));
 // Gross spend per faucet grant after which to wait for the faucet; 0 never waits: work until the floor below.
 const perGrant = env('SPEND_PER_GRANT_FLOP', '0');
@@ -480,6 +481,7 @@ async function main() {
     }
   };
   let ended = 'turns done';
+  let refused = false;
   try {
     log(`opening on ${chosen.miner} (${new URL(chosen.endpoint).host}): deposit ${rawToFlop(deposit)} FLOP (reservation ${rawToFlop(chosen.escrow)}), window ${chosen.window} blocks`);
     const hello = await withPatientFinality(() => send(0, warm));
@@ -496,8 +498,10 @@ async function main() {
       log(`turn ${k}: ${lastGn} G_n max, total ${agg} G_n (~${rawToFlop(minBig(agg * voucherPerGn, deposit))} voucher), ${Math.round((Date.now() - t0) / 1000)} s`);
     }
   } catch (err) {
-    ended = `stopped: ${String(err.message).slice(0, 160)}`;
+    ended = `stopped: ${String(err.message).slice(0, 900)}`;
     log(ended);
+    // The miner's rule, not bad luck: every further opening would lose its fee and lock its deposit too.
+    refused = /without an offer from this miner/.test(String(err.message));
   }
   // The close settles only what the channel's pace allows by now, so wait for it first.
   if (channelId) {
@@ -531,7 +535,7 @@ async function main() {
   try { mkdirSync(dirname(ledgerFile), { recursive: true }); writeFileSync(ledgerFile, JSON.stringify({ day, loss: ledger.loss + loss })); } catch {}
   const voucher = settled ? rawToFlop(minBig(agg * voucherPerGn, deposit)) : '0 (not settled yet)';
   log(`done (${ended}): ${turns} turns, ${agg} G_n, about ${voucher} voucher; balance ${rawToFlop(startRaw)} -> ${rawToFlop(endRaw)} FLOP, fee loss ${loss.toFixed(4)} FLOP`);
-  output(`sessions=${settled ? 1 : 0}\nremaining=${rawToFlop(endRaw)}`);
+  output(`sessions=${settled ? 1 : 0}\nremaining=${rawToFlop(endRaw)}${refused ? '\nhalted=1' : ''}`);
   summary(`## Multi-turn review on FLOP\n\n- miner \`${chosen.miner}\`\n- channel \`${channelId ?? '-'}\`\n- ${turns} turns, ${agg} G_n, about ${voucher} voucher\n- ${ended}\n\n${report.join('\n')}`);
   await api.disconnect();
 }
