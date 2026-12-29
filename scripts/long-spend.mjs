@@ -415,7 +415,14 @@ async function main() {
         const taken = await queuedOfferNonces(api).catch(() => new Set());
         return list.filter(({ offer }) => !taken.has(String(offer.nonce))).map((o) => [Math.random(), o]).sort((a, b) => a[0] - b[0]).map(([, o]) => o);
       };
-      runtime = { ...runtime, unconsented: null, offers: async (id) => unclaimed(await offers(id)), requestOffer: async () => unclaimed(await requestOffer()) };
+      // The public listing is not used at all: its offers can be stale, so that the miner refuses the paid channel, and
+      // others take them first. The miner itself is asked for an offer, on its current terms.
+      runtime = { ...runtime, unconsented: null, offers: async () => [], requestOffer: async () => {
+        const asked = await requestOffer();
+        const listed = new Set((await offers(plan.identity).catch(() => [])).map(({ offer }) => String(offer.nonce)));
+        for (const { offer } of asked) log(`${plan.miner.slice(0, 8)} offers ${rawToFlop(offer.minEscrow)} FLOP, ${offer.maxTurns} turns, ${offer.maxDuration} blocks, nonce ${offer.nonce}${listed.has(String(offer.nonce)) ? ', also listed for everyone' : ', not listed'}`);
+        return unclaimed(asked);
+      } };
       session = await cc.LongSession.open({
         api, submitter, journal, miner: plan.miner, endpoint: plan.endpoint, modelIdentity: plan.identity,
         windowSeconds: Number(plan.window), maxLockSeconds: maxOfferSeconds, minOfferWindowSeconds: Number(minWindowBlocks),
