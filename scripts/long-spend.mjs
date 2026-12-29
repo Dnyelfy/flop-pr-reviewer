@@ -361,7 +361,7 @@ async function main() {
   // One channel, journaled to disk so a later run can reconcile it.
   // The SDK journal refuses directories that group or others can read.
   for (const d of [stateDir, `${stateDir}/sessions`, `${stateDir}/payers`]) { mkdirSync(d, { recursive: true, mode: 0o700 }); chmodSync(d, 0o700); }
-  const submitter = new cc.FlopChainSubmitter(withOpenTip(api, openTip), signer, true);
+  const submitter = new cc.FlopChainSubmitter(withOpenTip(api, openTip, { log }), signer, true);
   const journal = new cc.FileSpendJournal(`${stateDir}/sessions`, TESTNET_GENESIS, submitter.payer, { payersRoot: `${stateDir}/payers` });
   await journal.acquire();
   let prior;

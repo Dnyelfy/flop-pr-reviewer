@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
+import { sendChecked, waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
 
 const fakeApi = () => {
   const make = (method) => (...args) => ({ method, args, signAsync(signer, options) { this.signed = { signer, options }; return this; } });
@@ -49,4 +49,31 @@ test('waitFreshHead waits for finality to catch up and gives up after its time',
   assert.equal(await run([3000]), true);
   assert.equal(await run([50000, null, 20000, 4000]), true);
   assert.equal(await run([50000]), false);
+});
+
+test('sendChecked trusts the finalized blocks over a node that calls the open invalid', async () => {
+  const h = (v) => ({ toHex: () => v });
+  const run = async (landsAt, statuses) => {
+    let t = 0;
+    let fin = 100;
+    let drops = 1;
+    const api = {
+      rpc: { chain: {
+        getFinalizedHead: async () => 'fin', getHeader: async () => ({ number: { toNumber: () => fin } }), getBlockHash: async (n) => n,
+        getBlock: async (n) => { if (n === 101 && drops-- > 0) throw new Error('dropped'); return { block: { extrinsics: [{ hash: h('0xother') }, { hash: h(n === landsAt ? '0xmine' : '0xno') }] } }; },
+      } },
+      at: async () => ({ query: { system: { events: async () => [0, 1].map((i) => ({ phase: { isApplyExtrinsic: true, asApplyExtrinsic: { toNumber: () => i } }, event: i })) } } }),
+    };
+    const seen = [];
+    const send = async (cb) => { for (const s of statuses) cb({ status: { type: s, [`is${s}`]: true } }); return () => {}; };
+    await sendChecked(api, { hash: h('0xmine') }, send, { now: () => t, sleep: async (ms) => { t += ms; fin += 3; } })((r) => seen.push(r));
+    await new Promise((r) => setTimeout(r, 50));
+    return seen;
+  };
+  const found = await run(107, ['Ready', 'Invalid', 'Dropped']);
+  assert.deepEqual(found.map((r) => r.status.type), ['Ready', 'Finalized']);
+  assert.equal(found[1].status.asFinalized, 107);
+  assert.deepEqual(found[1].events.map((e) => e.event), [1]);
+  assert.deepEqual((await run(null, ['Invalid'])).map((r) => r.status.type), ['Invalid']);
+  assert.deepEqual((await run(null, ['Ready', 'Finalized'])).map((r) => r.status.type), ['Ready', 'Finalized']);
 });
