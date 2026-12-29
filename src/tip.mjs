@@ -1,5 +1,6 @@
 // Adds a tip to channel opens. On a busy Testnet every block fills with opens that tip 0.06-0.15 FLOP, and an
 // untipped one waits until it is dropped.
+import { WsProvider } from '@polkadot/api';
 
 const isGetter = (object, key) => {
   for (let o = object; o; o = Object.getPrototypeOf(o)) {
@@ -17,46 +18,67 @@ async function finalizedIn(api, txHash, height) {
   if (index < 0) return null;
   const all = await (await api.at(hash)).query.system.events();
   const events = [...all].filter(({ phase }) => phase.isApplyExtrinsic && phase.asApplyExtrinsic.toNumber() === index);
-  return { txHash: block.extrinsics[index].hash, status: { type: 'Finalized', isFinalized: true, asFinalized: hash }, events };
+  const failed = events.find(({ event }) => event.section === 'system' && event.method === 'ExtrinsicFailed');
+  return { txHash: block.extrinsics[index].hash, status: { type: 'Finalized', isFinalized: true, asFinalized: hash }, events, ...(failed ? { dispatchError: failed.event.data[0] } : {}) };
+}
+
+/** Hands the signed bytes to every other RPC node too. The same transaction can land only once, whoever passes it on. */
+export async function passOn(urls, hex, { Provider = WsProvider, forMs = 8000 } = {}) {
+  await Promise.all(urls.map(async (url) => {
+    let ws;
+    let timer;
+    try {
+      ws = new Provider(url, false);
+      ws.on('error', () => {});
+      const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('slow node')), forMs); });
+      await Promise.race([(async () => { await ws.connect(); await ws.isReady; await ws.send('author_submitExtrinsic', [hex]); })(), late]);
+    } catch { /* it has the transaction already, or it is down */ } finally {
+      clearTimeout(timer);
+      await ws?.disconnect().catch(() => {});
+    }
+  }));
 }
 
 /**
- * A `send` that does not believe "Invalid" or "Dropped" at once. A lagging RPC node says so about an open that another
- * node put in a block, and giving up then strands the deposit. The finalized blocks decide: found there, the open is
- * reported as finalized; past its 64-block life, or after `forMs`, the node's answer stands.
+ * A `send` that goes by the finalized blocks, not by one RPC node. A lagging node can keep a transaction to itself, or
+ * call it "Invalid" when another node put it in a block; giving up then strands the deposit. So the signed bytes go to
+ * the other nodes too, and the transaction is reported finalized once it is found, or dead once its 64-block life is over.
  */
-export function sendChecked(api, tx, send, { log = () => {}, forMs = 240000, everyMs = 3000, life = 80, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+export function sendChecked(api, tx, send, { log = () => {}, share = async () => {}, forMs = 280000, everyMs = 3000, life = 80, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const head = async () => (await api.rpc.chain.getHeader(await api.rpc.chain.getFinalizedHead())).number.toNumber();
   return async (callback) => {
     const start = await head();
-    let checking = false;
-    const check = async (result) => {
+    let done = false;
+    let bad;
+    const finish = (result) => { if (!done) { done = true; callback(result); } };
+    const look = async () => {
       const txHash = tx.hash.toHex();
       const until = now() + forMs;
-      log(`the node calls the open ${result.status.type ?? 'invalid'}; looking for it in the finalized blocks`);
-      for (let next = start; now() < until && next <= start + life; ) {
+      let shareAt = 0;
+      for (let next = start; !done && now() < until && next <= start + life; ) {
+        if (now() >= shareAt) { shareAt = now() + 15000; share(tx.toHex()).catch(() => {}); }
         try {
-          for (const last = Math.min(await head(), start + life); next <= last; next++) {
+          for (const last = Math.min(await head(), start + life); !done && next <= last; next++) {
             const found = await finalizedIn(api, txHash, next);
-            if (found) { log(`the open is in finalized block ${next}; going on with it`); return callback(found); }
+            if (found) { if (bad) log(`the node called it ${bad.status.type}, but it is in finalized block ${next}; going on`); finish(found); return; }
           }
         } catch { /* a dropped connection: ask again */ }
         await sleep(everyMs);
       }
-      log('the open is not in the finalized blocks');
-      return callback(result);
+      if (!done) log('the transaction is in no finalized block');
+      finish(bad ?? { txHash: tx.hash, status: { type: 'Expired', isInvalid: true }, events: [] });
     };
-    return send((result) => {
-      if (checking) return;
-      if (!['Invalid', 'Dropped'].some((s) => result.status?.[`is${s}`])) { callback(result); return; }
-      checking = true;
-      check(result);
-    });
+    const stop = await send((result) => {
+      if (['Invalid', 'Dropped'].some((s) => result.status?.[`is${s}`])) { bad ??= result; return; }
+      if (result.status?.isFinalized) finish(result); else if (!done) callback(result);
+    }).catch((err) => { bad ??= { txHash: tx.hash, status: { type: `refused (${String(err.message).slice(0, 80)})`, isInvalid: true }, events: [] }; });
+    look();
+    return () => { done = true; stop?.(); };
   };
 }
 
 /** `api` with every computeChannel.open* extrinsic signed with `tip` (raw FLOP); everything else is unchanged. */
-export function withOpenTip(api, tip, { log = () => {} } = {}) {
+export function withOpenTip(api, tip, options = {}) {
   if (!(tip > 0n)) return api;
   const pallet = () => new Proxy(api.tx.computeChannel, {
     get(target, method) {
@@ -66,7 +88,7 @@ export function withOpenTip(api, tip, { log = () => {} } = {}) {
         const tx = make(...args);
         const sign = tx.signAsync.bind(tx);
         tx.signAsync = (signer, options) => sign(signer, { ...options, tip: tip.toString() });
-        if (typeof tx.send === 'function') tx.send = sendChecked(api, tx, tx.send.bind(tx), { log });
+        if (typeof tx.send === 'function') tx.send = sendChecked(api, tx, tx.send.bind(tx), options);
         return tx;
       };
     },

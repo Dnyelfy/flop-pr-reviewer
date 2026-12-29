@@ -22,7 +22,7 @@ import { cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
 import { TESTNET_GENESIS, freeBalance, loadSigner, rpcList, stableEndpoint } from '../src/flop.mjs';
 import { fetchOfferRows } from '../src/discover.mjs';
 import { nextDeposit, refillEarned } from '../src/pace.mjs';
-import { waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
+import { passOn, waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
 import { readLedger, runLoss } from './daily-spend.mjs';
 
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -361,7 +361,7 @@ async function main() {
   // One channel, journaled to disk so a later run can reconcile it.
   // The SDK journal refuses directories that group or others can read.
   for (const d of [stateDir, `${stateDir}/sessions`, `${stateDir}/payers`]) { mkdirSync(d, { recursive: true, mode: 0o700 }); chmodSync(d, 0o700); }
-  const submitter = new cc.FlopChainSubmitter(withOpenTip(api, openTip, { log }), signer, true);
+  const submitter = new cc.FlopChainSubmitter(withOpenTip(api, openTip, { log, share: (hex) => passOn(endpoints.slice(1), hex) }), signer, true);
   const journal = new cc.FileSpendJournal(`${stateDir}/sessions`, TESTNET_GENESIS, submitter.payer, { payersRoot: `${stateDir}/payers` });
   await journal.acquire();
   let prior;

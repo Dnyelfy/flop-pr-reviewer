@@ -3,12 +3,13 @@
 //   Open past openedAt + sla.maxDuration   -> computeChannel.timeout
 // Anything else is left alone (a posted settlement finalizes on its own schedule).
 import { ApiPromise, WsProvider } from '@polkadot/api';
+import { passOn, sendChecked } from './tip.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Signed against the finalized head: behind a load-balanced RPC the best block can sit on a fork the next node does
 // not have, and the era hash then reads as "bad signature". The tip gets it into the busy Testnet's blocks.
-async function send(api, tx, signer, wanted, tip) {
+async function send(api, tx, signer, wanted, tip, { urls, log }) {
   const head = await api.rpc.chain.getFinalizedHead();
   const current = (await api.rpc.chain.getHeader(head)).number.toNumber();
   const era = api.registry.createType('ExtrinsicEra', { current, period: 64 });
@@ -18,7 +19,8 @@ async function send(api, tx, signer, wanted, tip) {
   try {
     return await new Promise((resolve, reject) => {
       timer = setTimeout(() => reject(new Error('not finalized within 5 minutes')), 300000);
-      tx.send(({ status, events, dispatchError }) => {
+      sendChecked(api, tx, tx.send.bind(tx), { log, share: (hex) => passOn(urls, hex) })(({ status, events, dispatchError }) => {
+        if (status.isInvalid || status.isDropped) { reject(new Error(`not included (${status.type})`)); return; }
         if (!status.isFinalized) return;
         if (dispatchError) {
           const m = dispatchError.isModule ? api.registry.findMetaError(dispatchError.asModule) : null;
@@ -54,7 +56,8 @@ export function nextStep(channel, head) {
  * Returns a one-line description of what happened.
  */
 export async function recoverChannel({ rpc, signer, channelId, maxWaitMs = 0, tip = 120000000000000000n, log = () => {} }) {
-  const api = await ApiPromise.create({ provider: new WsProvider(String(rpc).split(',').map((u) => u.trim()).filter(Boolean)), noInitWarn: true });
+  const urls = String(rpc).split(',').map((u) => u.trim()).filter(Boolean);
+  const api = await ApiPromise.create({ provider: new WsProvider(urls), noInitWarn: true });
   const deadline = Date.now() + maxWaitMs;
   let failures = 0;
   try {
@@ -75,8 +78,8 @@ export async function recoverChannel({ rpc, signer, channelId, maxWaitMs = 0, ti
       let r;
       try {
         r = step.action === 'expire'
-          ? await send(api, api.tx.computeChannel.expireForceOpen(channelId), signer, ['ForceOpenExpired'], tip)
-          : await send(api, api.tx.computeChannel.timeout(channelId), signer, ['TimedOutRefunded', 'TimedOut'], tip);
+          ? await send(api, api.tx.computeChannel.expireForceOpen(channelId), signer, ['ForceOpenExpired'], tip, { urls, log })
+          : await send(api, api.tx.computeChannel.timeout(channelId), signer, ['TimedOutRefunded', 'TimedOut'], tip, { urls, log });
       } catch (err) {
         // A call the chain ran and refused cost its fee: do not repeat it. Otherwise read the channel again first;
         // the finality wait outlasts the 64-block era, so an unconfirmed refund is either in the state or dead.

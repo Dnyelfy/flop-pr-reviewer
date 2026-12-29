@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sendChecked, waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
+import { passOn, sendChecked, waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
 
 const fakeApi = () => {
   const make = (method) => (...args) => ({ method, args, signAsync(signer, options) { this.signed = { signer, options }; return this; } });
@@ -53,6 +53,7 @@ test('waitFreshHead waits for finality to catch up and gives up after its time',
 
 test('sendChecked trusts the finalized blocks over a node that calls the open invalid', async () => {
   const h = (v) => ({ toHex: () => v });
+  const shared = [];
   const run = async (landsAt, statuses) => {
     let t = 0;
     let fin = 100;
@@ -62,18 +63,35 @@ test('sendChecked trusts the finalized blocks over a node that calls the open in
         getFinalizedHead: async () => 'fin', getHeader: async () => ({ number: { toNumber: () => fin } }), getBlockHash: async (n) => n,
         getBlock: async (n) => { if (n === 101 && drops-- > 0) throw new Error('dropped'); return { block: { extrinsics: [{ hash: h('0xother') }, { hash: h(n === landsAt ? '0xmine' : '0xno') }] } }; },
       } },
-      at: async () => ({ query: { system: { events: async () => [0, 1].map((i) => ({ phase: { isApplyExtrinsic: true, asApplyExtrinsic: { toNumber: () => i } }, event: i })) } } }),
+      at: async () => ({ query: { system: { events: async () => [0, 1].map((i) => ({ phase: { isApplyExtrinsic: true, asApplyExtrinsic: { toNumber: () => i } }, event: { section: 'x', method: i } })) } } }),
     };
     const seen = [];
     const send = async (cb) => { for (const s of statuses) cb({ status: { type: s, [`is${s}`]: true } }); return () => {}; };
-    await sendChecked(api, { hash: h('0xmine') }, send, { now: () => t, sleep: async (ms) => { t += ms; fin += 3; } })((r) => seen.push(r));
+    await sendChecked(api, { hash: h('0xmine'), toHex: () => '0xsigned' }, send, { share: async (hex) => shared.push(hex), now: () => t, sleep: async (ms) => { t += ms; fin += 3; } })((r) => seen.push(r));
     await new Promise((r) => setTimeout(r, 50));
     return seen;
   };
   const found = await run(107, ['Ready', 'Invalid', 'Dropped']);
   assert.deepEqual(found.map((r) => r.status.type), ['Ready', 'Finalized']);
   assert.equal(found[1].status.asFinalized, 107);
-  assert.deepEqual(found[1].events.map((e) => e.event), [1]);
+  assert.deepEqual(found[1].events.map((e) => e.event.method), [1]);
   assert.deepEqual((await run(null, ['Invalid'])).map((r) => r.status.type), ['Invalid']);
   assert.deepEqual((await run(null, ['Ready', 'Finalized'])).map((r) => r.status.type), ['Ready', 'Finalized']);
+  assert.deepEqual((await run(104, ['Ready'])).map((r) => r.status.type), ['Ready', 'Finalized']);
+  assert.deepEqual((await run(null, ['Ready'])).map((r) => r.status.type), ['Ready', 'Expired']);
+  assert.ok(shared.length > 2 && shared.every((x) => x === '0xsigned'));
+});
+
+test('passOn hands the bytes to every node and survives one that fails', async () => {
+  const sent = [];
+  class Provider {
+    constructor(url) { this.url = url; }
+    on() {}
+    async connect() { if (this.url === 'down') throw new Error('down'); }
+    get isReady() { return Promise.resolve(); }
+    async send(method, params) { sent.push([this.url, method, params[0]]); }
+    async disconnect() {}
+  }
+  await passOn(['down', 'a', 'b'], '0x1', { Provider });
+  assert.deepEqual(sent, [['a', 'author_submitExtrinsic', '0x1'], ['b', 'author_submitExtrinsic', '0x1']]);
 });
