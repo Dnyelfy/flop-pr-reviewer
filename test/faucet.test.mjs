@@ -60,3 +60,23 @@ test('refusal, busy timeout and pending timeout are told apart', async () => {
   assert.equal((await run([pending], 6)).r.outcome, 'pending');
 });
 test('the receipt never reaches the public log', () => assert.ok(!redact(pending[1]).includes(R)));
+
+test('a pending claim is carried to the next run, and dropped once settled', async () => {
+  const { claimStore } = await import('../src/claimstore.mjs');
+  const { mkdtempSync, readFileSync } = await import('node:fs');
+  const file = mkdtempSync('/tmp/claim-') + '/c/claim';
+  let t = 1_000_000; const posts = []; let signed = 0;
+  const store = () => claimStore(file, 'secret', () => t);
+  const go = (answers) => claim({ url: 'https://f/claims', address: 'A', sign: (n) => { signed++; return 'sig' + n; }, store: store(),
+    deadline: t + 300_000, now: () => t, sleep: async (ms) => { t += ms; },
+    fetch: async (url, init) => { if (init.body) posts.push(JSON.parse(init.body)); const [status, body] = answers.length > 1 ? answers.shift() : answers[0]; return new Response(JSON.stringify(body), { status }); } });
+  assert.equal((await go([busy, pending, [502, {}], [502, {}], [502, {}], [502, {}], busy])).outcome, 'pending');
+  const kept = posts.at(-1); assert.equal(signed, 2);
+  assert.ok(!readFileSync(file, 'utf8').includes('sig')); assert.equal(claimStore(file, 'other', () => t).load(), null);
+  t += 3_600_000;
+  assert.equal((await go([[404, {}], busy, paid])).outcome, 'granted');
+  assert.deepEqual(posts.at(-1), kept); assert.equal(signed, 2); assert.equal(store().load(), null);
+  await go([pending]); assert.ok(store().load());
+  assert.equal((await go([[404, {}], [403, { reason: 'agent_spend_missing' }]])).outcome, 'refused'); assert.equal(store().load(), null);
+  await go([pending]); t += 49 * 3_600_000; assert.equal(store().load(), null);
+});

@@ -27,6 +27,7 @@ on:
 permissions:
   contents: read
   actions: write   # lets a run start the next one
+# FLOP setup alone claims the faucet: a second claimer would sign over its pending claim.
 concurrency:
   # A live run shares the wallet lock with the hourly spender; a dry run needs none.
   group: ${{ inputs.live && 'flop-wallet' || format('long-dry-{0}', github.run_id) }}
@@ -49,14 +50,6 @@ jobs:
         run: node scripts/update-check.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - name: Claim faucet
-        # Queued agent claim; a refused or busy claim costs nothing.
-        if: inputs.live && inputs.recover_channel == ''
-        continue-on-error: true
-        timeout-minutes: 25
-        run: node scripts/faucet-claim.mjs
-        env:
-          FAUCET_WAIT_MINUTES: '6'
       - name: Today's date
         id: day
         run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
@@ -108,14 +101,6 @@ jobs:
           LONG_MAX_ESCROW_FLOP: ${{ inputs.max_escrow }}
           LONG_WINDOW_BLOCKS: ${{ inputs.window_blocks }}
         run: node scripts/long-spend.mjs
-      - name: Claim the faucet refill
-        # A settled session (>= 0.425 FLOP to the miner) unlocks a refill right away: 2x the spend, at least 10 FLOP.
-        if: inputs.live && inputs.recover_channel == '' && steps.spend.outputs.sessions == '1'
-        continue-on-error: true
-        timeout-minutes: 25
-        run: node scripts/faucet-claim.mjs
-        env:
-          FAUCET_WAIT_MINUTES: '6'
       - name: Save today's fee-loss ledger
         if: always() && inputs.live && hashFiles('.flop-loss/ledger.json') != ''
         uses: actions/cache/save@v4

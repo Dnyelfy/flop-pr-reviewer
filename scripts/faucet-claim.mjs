@@ -9,6 +9,8 @@ import { encodeAddress } from '@polkadot/util-crypto';
 import { d10AgentClaimMessage, D10_AGENT_CLAIM_PATH, D10_FAUCET_GENESIS_HASH } from '@flop-labs/sdk';
 import { loadSigner } from '../src/flop.mjs';
 import { claim } from '../src/faucet.mjs';
+import { claimStore } from '../src/claimstore.mjs';
+import { lastGrantAt } from '../src/pace.mjs';
 
 const FAUCET = (process.env.FLOP_FAUCET_URL || 'https://faucet.flop.network').replace(/\/$/, '');
 const WAIT_MINUTES = Number(process.env.FAUCET_WAIT_MINUTES || '20');
@@ -39,7 +41,19 @@ if (chain.network !== 'testnet' || String(chain.genesisHash).toLowerCase() !== D
   throw new Error(`faucet ${FAUCET} is not the Testnet faucet (network ${chain.network}, genesis ${chain.genesisHash})`);
 }
 
+const store = claimStore(process.env.FAUCET_CLAIM_FILE || '.flop-claim/claim', `${process.env.FLOP_KEYSTORE}\n${process.env.FLOP_KEY_PASSWORD}`);
+// A claim that was paid while nobody was asking is over: the token on chain says so.
+const saved = store.load();
+if (saved) {
+  try {
+    const res = await fetch(`https://testnet.flopscan.io/api/accounts/${address}/transactions?limit=100`, { signal: AbortSignal.timeout(20_000) });
+    const txs = await res.json();
+    if (Array.isArray(txs) && lastGrantAt(txs, address) > saved.at) { log('the saved claim was paid'); store.clear(); }
+  } catch { /* explorer down: keep the claim */ }
+}
+
 const r = await claim({
+  store,
   url: FAUCET + D10_AGENT_CLAIM_PATH, address, log,
   sign: (nonce) => hex(signer.sign(new TextEncoder().encode(d10AgentClaimMessage(address, nonce)))),
   deadline,

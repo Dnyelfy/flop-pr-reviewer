@@ -73,6 +73,13 @@ jobs:
         run: node scripts/recover-channel.mjs
         env:
           RECOVER_CHANNEL: ${{ inputs.recover_channel }}
+      - name: Load the pending claim
+        # An accepted claim must be repeated with the same signature until it is paid or refused: carried over, encrypted.
+        uses: actions/cache/restore@v4
+        with:
+          path: .flop-claim
+          key: flop-claim-${{ github.run_id }}
+          restore-keys: flop-claim-
       - name: Claim faucet
         if: github.event_name == 'schedule' || inputs.claim_faucet
         continue-on-error: true
@@ -82,6 +89,12 @@ jobs:
         run: node scripts/faucet-claim.mjs
         env:
           FAUCET_WAIT_MINUTES: '40'
+      - name: Save the pending claim
+        if: always() && hashFiles('.flop-claim/claim') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .flop-claim
+          key: flop-claim-${{ github.run_id }}
       - name: Ask the faucet again
         # The faucet answers almost every claim with "capacity full" (it turns them away before reading them), and only
         # a claim that comes at the moment a slot frees gets in: keep asking around the clock, one run after another.

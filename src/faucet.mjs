@@ -13,10 +13,11 @@ export const redact = (body) => JSON.stringify(body, (k, v) =>
 
 /**
  * Claims until granted, refused, or out of time. `sign(nonce)` returns the hex signature.
+ * `store` carries a claim of unknown outcome from one run to the next (see claimstore.mjs).
  * An accepted claim is followed for up to `graceMs` past the deadline rather than dropped.
  * @returns {Promise<{outcome: 'granted'|'refused'|'pending'|'busy', status: number, body: object}>}
  */
-export async function claim({ url, address, sign, deadline, graceMs = 0, log = () => {},
+export async function claim({ url, address, sign, deadline, graceMs = 0, store, log = () => {},
   fetch = globalThis.fetch, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const ask = async (target, init) => {
     try {
@@ -27,16 +28,26 @@ export async function claim({ url, address, sign, deadline, graceMs = 0, log = (
       return { status: 0, body: { error: String(e?.message ?? e) }, retry: NaN };
     }
   };
-  let request;            // the signed request being tried
-  let held = false;       // its outcome is unknown: do not replace it
+  const saved = store?.load();
+  let request = saved?.request;  // the signed request being tried
+  let held = !!request;          // its outcome is unknown: do not replace it
+  let since = saved?.at;         // when it became so
+  const hold = (receipt) => { held = true; since ??= now(); store?.save({ request, receipt, at: since }); };
+  const release = () => { held = false; since = undefined; store?.clear(); };
+  let receipt = saved?.receipt;
+  if (held) log(`repeating the claim accepted at ${new Date(since).toISOString()}`);
   for (let attempt = 1; ; attempt++) {
     if (!held) { const nonce = now().toString(); request = { address, nonce, signature: await sign(nonce), async: true }; }
-    let a = await ask(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
-    log(`attempt ${attempt}: HTTP ${a.status} ${redact(a.body).slice(0, 600)}`);
+    let a; let fromStatus = false;
+    if (attempt === 1 && receipt) a = { status: 202, body: { receipt }, retry: 1 }; // ask about the saved claim first
+    else {
+      a = await ask(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
+      log(`attempt ${attempt}: HTTP ${a.status} ${redact(a.body).slice(0, 600)}`);
+    }
 
     if (a.status === 202 && RECEIPT.test(a.body.receipt)) {
-      held = true;
-      const headers = { Authorization: `Bearer ${a.body.receipt}` };
+      receipt = a.body.receipt; hold(receipt); fromStatus = true;
+      const headers = { Authorization: `Bearer ${receipt}` };
       let gatewayErrors = 0;
       for (let polls = 1; ; polls++) {
         const wait = Math.min(a.retry > 0 ? a.retry : 5, 30) * 1000;
@@ -51,13 +62,15 @@ export async function claim({ url, address, sign, deadline, graceMs = 0, log = (
         gatewayErrors = a.status >= 500 ? gatewayErrors + 1 : 0;
         if (gatewayErrors >= STUCK_READS || a.status === 200 || failed || (a.status >= 400 && a.status < 500 && a.status !== 408 && a.status !== 429)) break;
       }
-      if (a.status === 502 && a.body.reason === 'transfer_failed') held = false;
+      if (a.status === 502 && a.body.reason === 'transfer_failed') release();
     }
 
-    if (a.status === 200 && a.body.success === true) return { outcome: 'granted', status: a.status, body: a.body };
+    if (a.status === 200 && a.body.success === true) { release(); return { outcome: 'granted', status: a.status, body: a.body }; }
     const unknown = a.status === 0 || a.status === 408 || a.status === 202 || a.status === 200
       || (a.status >= 500 && !NOTHING_RESERVED.has(a.body.reason));
-    if (unknown) held = true;
+    if (unknown) hold(receipt);
+    // A final refusal of the repeated request itself settles it. (A refused status read does not.)
+    else if (held && !fromStatus && a.status >= 400 && a.status < 500 && a.status !== 429 && a.body.retryable !== true) release();
     if (!held && a.status !== 429 && a.status < 500 && a.body.retryable !== true) return { outcome: 'refused', status: a.status, body: a.body };
     const wait = ((a.retry > 0 ? a.retry : 30) + 3) * 1000;
     // An unknown outcome gets the grace time too: only this run can repeat the original request.

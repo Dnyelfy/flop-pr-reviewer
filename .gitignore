@@ -3,3 +3,4 @@ node_modules/
 agent-key.json
 .env
 technocore-identity*.json
+.flop-claim/
