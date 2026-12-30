@@ -22,6 +22,7 @@ import { cleanReply, flopToRaw, rawToFlop } from '../src/review.mjs';
 import { TESTNET_GENESIS, freeBalance, loadSigner, rpcList, stableEndpoint } from '../src/flop.mjs';
 import { fetchOfferRows } from '../src/discover.mjs';
 import { refillEarned } from '../src/pace.mjs';
+import { failedInTransit, patientRuntime } from '../src/patient.mjs';
 import { passOn, queuedOfferNonces, waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
 import { readLedger, runLoss } from './daily-spend.mjs';
 
@@ -423,6 +424,7 @@ async function main() {
         for (const { offer } of asked) log(`${plan.miner.slice(0, 8)} offers ${rawToFlop(offer.minEscrow)} FLOP, ${offer.maxTurns} turns, ${offer.maxDuration} blocks, nonce ${offer.nonce}${listed.has(String(offer.nonce)) ? ', also listed for everyone' : ', not listed'}`);
         return unclaimed(asked);
       } };
+      runtime = patientRuntime(runtime, { throughDrops: (what, fn) => throughDrops(api, what, fn, 4 * 60000), log, sleep });
       session = await cc.LongSession.open({
         api, submitter, journal, miner: plan.miner, endpoint: plan.endpoint, modelIdentity: plan.identity,
         windowSeconds: Number(plan.window), maxLockSeconds: maxOfferSeconds, minOfferWindowSeconds: Number(minWindowBlocks),
@@ -505,7 +507,16 @@ async function main() {
     for (let tries = 1; ; tries++) {
       try {
         // The same id on a repeat: a turn the miner already answered replays from the journal instead of paying twice.
-        const r = await throughDrops(api, `turn ${k}`, () => session.turn(env, { requestId: `${runId}-${k}` }));
+        const r = await throughDrops(api, `turn ${k}`, async () => {
+          try { return await session.turn(env, { requestId: `${runId}-${k}` }); } catch (err) {
+            // The SDK has given the channel up: another turn would only try to buy a second one. After a failure on the
+            // way, the turns verified so far can still be closed with the miner, who then posts their settlement.
+            const live = session.live;
+            if (!live?.retire) throw err;
+            if (failedInTransit(err, isTransientRpc)) live.noCooperative = false;
+            throw Object.assign(new Error('turn failed; closing with the turns done so far'), { cause: err });
+          }
+        });
         channelId ??= r.channelId;
         const gn = BigInt(r.receipt.gN);
         agg += gn; turns++; lastGn = gn > lastGn ? gn : lastGn;
@@ -556,10 +567,10 @@ async function main() {
       log(`turn ${k}: ${lastGn} G_n max, total ${agg} G_n (~${rawToFlop(minBig(agg * voucherPerGn, escrow))} voucher), ${Math.round((Date.now() - t0) / 1000)} s`);
     }
   } catch (err) {
-    ended = `stopped: ${String(err.message).slice(0, 900)}`;
+    ended = `stopped: ${String(err.message).slice(0, 900)}${err.cause ? ` (${String(err.cause.message).slice(0, 200)})` : ''}`;
     log(ended);
     // The miner's rule, not bad luck: every further opening would lose its fee and lock its deposit too.
-    refused = /without an offer from this miner/.test(String(err.message));
+    refused = /without an offer from this miner/.test(`${err.message} ${err.cause?.message ?? ''}`);
   }
   // The close settles only what the channel's pace allows by now, so wait for it first.
   if (channelId) {
