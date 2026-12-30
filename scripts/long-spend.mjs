@@ -23,7 +23,7 @@ import { TESTNET_GENESIS, freeBalance, loadSigner, rpcList, stableEndpoint } fro
 import { fetchOfferRows } from '../src/discover.mjs';
 import { refillEarned } from '../src/pace.mjs';
 import { failedInTransit, patientRuntime } from '../src/patient.mjs';
-import { passOn, queuedOfferNonces, queuedOpenings, waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
+import { offerOutlivesOpening, passOn, queuedOfferNonces, queuedOpenings, waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
 import { readLedger, runLoss } from './daily-spend.mjs';
 
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -430,17 +430,24 @@ async function main() {
       // the first is used again while it is fresh; the SDK checks its expiry and that its nonce is unused each time.
       let held = null;
       runtime = { ...runtime, unconsented: null, offers: async () => [], requestOffer: async () => {
+        const lasting = async (list) => {
+          const keep = [];
+          for (const o of list) if (await offerOutlivesOpening(api, o.offer.expiry)) keep.push(o);
+          return keep;
+        };
         if (held && Date.now() - held.at < 60000) {
-          const still = await unclaimed(held.asked);
+          const still = await unclaimed(await lasting(held.asked));
           if (still.length) return still;
         }
         const asked = await requestOffer();
         held = asked.length ? { asked, at: Date.now() } : null;
         const listed = new Set((await offers(plan.identity).catch(() => [])).map(({ offer }) => String(offer.nonce)));
         for (const { offer } of asked) log(`${plan.miner.slice(0, 8)} offers ${rawToFlop(offer.minEscrow)} FLOP, ${offer.maxTurns} turns, ${offer.maxDuration} blocks, nonce ${offer.nonce}${listed.has(String(offer.nonce)) ? ', also listed for everyone' : ', not listed'}`);
-        const free = await unclaimed(asked);
+        const long = await lasting(asked);
+        if (asked.length && !long.length) log(`${plan.miner.slice(0, 8)}: its offer runs out too soon to open safely`);
+        const free = await unclaimed(long);
         if (!asked.length) log(`${plan.miner.slice(0, 8)} gave no offer`);
-        else if (!free.length) log(`${plan.miner.slice(0, 8)}: its offer is already used by a waiting transaction`);
+        else if (long.length && !free.length) log(`${plan.miner.slice(0, 8)}: its offer is already used by a waiting transaction`);
         else if (asked.every(({ offer }) => offer.maxDuration > BigInt(maxOfferSeconds))) log(`${plan.miner.slice(0, 8)}: its offer lasts longer than ${maxOfferSeconds} blocks`);
         return free;
       } };
@@ -459,6 +466,7 @@ async function main() {
           const m = BigInt((await api.query.transactionPayment.nextFeeMultiplier()).toString());
           if (m > maxFeeMultiplier * 10n ** 18n) throw new Error(`fees rose to ${Number(m / 10n ** 16n) / 100}x`);
           await assertRoom(plan.miner);
+          for (const { offer } of held?.asked ?? []) if (!(await offerOutlivesOpening(api, offer.expiry))) throw new Error('the offer runs out too soon to open safely');
           opens++;
         },
       });
@@ -561,7 +569,7 @@ async function main() {
       try { hello = await withPatientFinality(() => send(0, warm)); break; } catch (err) {
         const message = String(err.message);
         if (/OfferNonceUsed/.test(message)) burnt++;
-        if (channelId || attempt >= maxOpenTries || burnt >= 1 || !/outcome unconfirmed|Refusing to sign a spend|OfferNonceUsed|no unconsented open constants|filled up since|too few free places/.test(message)) throw err;
+        if (channelId || attempt >= maxOpenTries || burnt >= 1 || !/outcome unconfirmed|Refusing to sign a spend|OfferNonceUsed|no unconsented open constants|filled up since|too few free places|runs out too soon/.test(message)) throw err;
         log(`not opened (${message.slice(0, 110)})`);
         const done = await session.close();
         const gone = before - await throughDrops(api, 'balance', balanceRaw);

@@ -108,3 +108,11 @@ test('openings waiting on the same miner are counted', async () => {
   const { queuedOpenings } = await import('../src/tip.mjs');
   assert.equal(await queuedOpenings(api, 'A'), 2);
 });
+
+test('an offer must outlive the opening that uses it', async () => {
+  const { offerOutlivesOpening } = await import('../src/tip.mjs');
+  const at = (n) => ({ rpc: { chain: { getFinalizedHead: async () => 'h', getHeader: async () => ({ number: { toBigInt: () => n } }) } } });
+  // 30 Dec: opened in block 2194994 with an offer until 2195016; landed in 2200195 with one until 2200178.
+  assert.equal(await offerOutlivesOpening(at(2194930n), 2195016n), true);
+  assert.equal(await offerOutlivesOpening(at(2200120n), 2200178n), false);
+});

@@ -51,6 +51,15 @@ export async function queuedOfferNonces(api) {
   return used;
 }
 
+/**
+ * Whether an opening signed now is dead before the offer it uses runs out. It may land until 64 blocks after the
+ * finalized head it is born at; one that lands after the offer's expiry fails and still pays its fee.
+ */
+export async function offerOutlivesOpening(api, expiry, { life = 64n, margin = 3n } = {}) {
+  const head = (await api.rpc.chain.getHeader(await api.rpc.chain.getFinalizedHead())).number.toBigInt();
+  return BigInt(expiry) >= head + life + margin;
+}
+
 /** How many openings on this miner wait in the node's queue: each takes a place that the chain still shows as free. */
 export async function queuedOpenings(api, miner) {
   return (await api.rpc.author.pendingExtrinsics()).filter((x) => x.method.section === 'computeChannel'
