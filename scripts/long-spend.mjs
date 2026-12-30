@@ -23,7 +23,7 @@ import { TESTNET_GENESIS, freeBalance, loadSigner, rpcList, stableEndpoint } fro
 import { fetchOfferRows } from '../src/discover.mjs';
 import { refillEarned } from '../src/pace.mjs';
 import { failedInTransit, patientRuntime } from '../src/patient.mjs';
-import { passOn, queuedOfferNonces, waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
+import { passOn, queuedOfferNonces, queuedOpenings, waitFreshHead, withOpenTip, withPatientFinality } from '../src/tip.mjs';
 import { readLedger, runLoss } from './daily-spend.mjs';
 
 const env = (k, d) => (process.env[k] ?? '').trim() || d;
@@ -86,6 +86,7 @@ const maxOfferSeconds = Number(env('MAX_OFFER_SECONDS', '7300'));
 // Such an offer outlasts the job (150 minutes): stop asking in time to close with the miner and see it settle.
 const maxTurnMinutes = Number(env('MAX_TURN_MINUTES', '80'));
 const turnTimeoutSeconds = 300;
+const sparePlaces = Number(env('SPARE_PLACES', '1'));
 const safetyBlocks = 40n;
 const closeBlocks = 100n;
 const maxTurnsWanted = Number(env('LONG_MAX_TURNS', '64'));
@@ -390,6 +391,11 @@ async function main() {
   const assertRoom = async (miner) => {
     const now = await cc.readMinerCapacity(api, miner, await api.rpc.chain.getBlockHash());
     if (!now?.fits) throw new Error('the miner filled up since it was planned');
+    // An opening waits minutes in the queue, and one that comes too late for the last place still pays its fee: only
+    // take a miner that has a place to spare after everyone already waiting.
+    const waiting = await queuedOpenings(api, miner).catch(() => 0);
+    const places = now.rate > 0n && now.free !== undefined ? Number(now.free / now.rate) : 1;
+    if (places - waiting < 1 + sparePlaces) throw new Error(`the miner has too few free places (${places}, ${waiting} waiting)`);
   };
   let version = cc.CHAT_TURN_VERSION;
   const envelope = (messages, max) => ({ version, model, messages, max_tokens: max });
@@ -555,7 +561,7 @@ async function main() {
       try { hello = await withPatientFinality(() => send(0, warm)); break; } catch (err) {
         const message = String(err.message);
         if (/OfferNonceUsed/.test(message)) burnt++;
-        if (channelId || attempt >= maxOpenTries || burnt >= 1 || !/outcome unconfirmed|Refusing to sign a spend|OfferNonceUsed|no unconsented open constants/.test(message)) throw err;
+        if (channelId || attempt >= maxOpenTries || burnt >= 1 || !/outcome unconfirmed|Refusing to sign a spend|OfferNonceUsed|no unconsented open constants|filled up since|too few free places/.test(message)) throw err;
         log(`not opened (${message.slice(0, 110)})`);
         const done = await session.close();
         const gone = before - await throughDrops(api, 'balance', balanceRaw);

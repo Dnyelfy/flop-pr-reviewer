@@ -51,6 +51,12 @@ export async function queuedOfferNonces(api) {
   return used;
 }
 
+/** How many openings on this miner wait in the node's queue: each takes a place that the chain still shows as free. */
+export async function queuedOpenings(api, miner) {
+  return (await api.rpc.author.pendingExtrinsics()).filter((x) => x.method.section === 'computeChannel'
+    && /^openChannel/.test(x.method.method) && x.method.args.some((a) => a?.miner?.toString?.() === miner || a?.toString?.() === miner)).length;
+}
+
 /**
  * A `send` that goes by the finalized blocks, not by one RPC node. A lagging node can keep a transaction to itself, or
  * call it "Invalid" when another node put it in a block; giving up then strands the deposit. So the signed bytes go to

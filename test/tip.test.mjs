@@ -101,3 +101,10 @@ test('queuedOfferNonces lists the offers that waiting openings use', async () =>
   const api = { rpc: { author: { pendingExtrinsics: async () => [x('computeChannel', 'openChannelWithProfiledOffer', '7'), x('computeChannel', 'timeout', '8'), x('utility', 'batchAll', '9')] } } };
   assert.deepEqual([...(await queuedOfferNonces(api))], ['7']);
 });
+
+test('openings waiting on the same miner are counted', async () => {
+  const x = (method, miner, section = 'computeChannel') => ({ method: { section, method, args: [{ miner: { toString: () => miner }, nonce: 1n }] } });
+  const api = { rpc: { author: { pendingExtrinsics: async () => [x('openChannelWithOffer', 'A'), x('openChannelWithProfiledOffer', 'A'), x('openChannelWithOffer', 'B'), x('timeout', 'A')] } } };
+  const { queuedOpenings } = await import('../src/tip.mjs');
+  assert.equal(await queuedOpenings(api, 'A'), 2);
+});
