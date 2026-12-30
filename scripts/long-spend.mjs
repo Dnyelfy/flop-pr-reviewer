@@ -420,8 +420,16 @@ async function main() {
       };
       // The public listing is not used at all: its offers can be stale, so that the miner refuses the paid channel, and
       // others take them first. The miner itself is asked for an offer, on its current terms.
+      // The SDK asks once to plan and once more to open. A miner often has no second offer, which loses the opening, so
+      // the first is used again while it is fresh; the SDK checks its expiry and that its nonce is unused each time.
+      let held = null;
       runtime = { ...runtime, unconsented: null, offers: async () => [], requestOffer: async () => {
+        if (held && Date.now() - held.at < 60000) {
+          const still = await unclaimed(held.asked);
+          if (still.length) return still;
+        }
         const asked = await requestOffer();
+        held = asked.length ? { asked, at: Date.now() } : null;
         const listed = new Set((await offers(plan.identity).catch(() => [])).map(({ offer }) => String(offer.nonce)));
         for (const { offer } of asked) log(`${plan.miner.slice(0, 8)} offers ${rawToFlop(offer.minEscrow)} FLOP, ${offer.maxTurns} turns, ${offer.maxDuration} blocks, nonce ${offer.nonce}${listed.has(String(offer.nonce)) ? ', also listed for everyone' : ', not listed'}`);
         const free = await unclaimed(asked);
