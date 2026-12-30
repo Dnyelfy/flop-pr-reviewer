@@ -81,8 +81,10 @@ const stateDir = env('FLOP_LONG_STATE', '.flop-long');
 const maxWindowBlocks = BigInt(env('LONG_WINDOW_BLOCKS', '2400'));
 const minWindowBlocks = 900n;
 const maxOpenTries = Number(env('MAX_OPEN_TRIES', '8'));
-// The longest offer to accept: 4,800 one-second runtime blocks are the longest seen.
-const maxOfferSeconds = Number(env('MAX_OFFER_SECONDS', '4900'));
+// The longest offer to accept: 7,200 one-second runtime blocks are the longest seen. An unpaid deposit stays locked as long.
+const maxOfferSeconds = Number(env('MAX_OFFER_SECONDS', '7300'));
+// Such an offer outlasts the job (150 minutes): stop asking in time to close with the miner and see it settle.
+const maxTurnMinutes = Number(env('MAX_TURN_MINUTES', '80'));
 const turnTimeoutSeconds = 300;
 const safetyBlocks = 40n;
 const closeBlocks = 100n;
@@ -422,7 +424,11 @@ async function main() {
         const asked = await requestOffer();
         const listed = new Set((await offers(plan.identity).catch(() => [])).map(({ offer }) => String(offer.nonce)));
         for (const { offer } of asked) log(`${plan.miner.slice(0, 8)} offers ${rawToFlop(offer.minEscrow)} FLOP, ${offer.maxTurns} turns, ${offer.maxDuration} blocks, nonce ${offer.nonce}${listed.has(String(offer.nonce)) ? ', also listed for everyone' : ', not listed'}`);
-        return unclaimed(asked);
+        const free = await unclaimed(asked);
+        if (!asked.length) log(`${plan.miner.slice(0, 8)} gave no offer`);
+        else if (!free.length) log(`${plan.miner.slice(0, 8)}: its offer is already used by a waiting transaction`);
+        else if (asked.every(({ offer }) => offer.maxDuration > BigInt(maxOfferSeconds))) log(`${plan.miner.slice(0, 8)}: its offer lasts longer than ${maxOfferSeconds} blocks`);
+        return free;
       } };
       runtime = patientRuntime(runtime, { throughDrops: (what, fn) => throughDrops(api, what, fn, 4 * 60000), log, sleep });
       session = await cc.LongSession.open({
@@ -556,7 +562,9 @@ async function main() {
     escrow = session.live?.escrow ?? escrow;
     const channelTurns = Math.min(maxTurnsWanted, runtime.maxSettlementTurns, session.live?.maxTurns ?? 20);
     log(`the channel holds ${rawToFlop(escrow)} FLOP and takes ${channelTurns} turns`);
+    const turnsUntil = Date.now() + maxTurnMinutes * 60000;
     for (let k = 1; k < channelTurns; k++) {
+      if (Date.now() > turnsUntil) { ended = 'time for turns used up'; break; }
       if (!(await throughDrops(api, 'pace', () => waitFor(agg + lastGn)))) { ended = 'window full'; break; }
       const question = k === 1 ? null : questions[(k - 1) % questions.length];
       const msgs = turnMessages({ system, code, first, pairs, question, historyBudget: historyChars });
