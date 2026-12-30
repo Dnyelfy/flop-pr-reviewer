@@ -586,7 +586,7 @@ async function main() {
     await throughDrops(api, 'close wait', () => waitFor(agg, true)).catch((e) => log(`close wait: ${e.message}`));
   }
   let closed;
-  try { closed = await throughDrops(api, 'close', () => session.close()); log(`closed: debited ${rawToFlop(closed.debited)} FLOP; unresolved ${closed.unresolved.length}`); }
+  if (session) try { closed = await throughDrops(api, 'close', () => session.close()); log(`closed: debited ${rawToFlop(closed.debited)} FLOP; unresolved ${closed.unresolved.length}`); }
   catch (err) {
     log(`cooperative close failed (${String(err.message).slice(0, 160)}); reconciling`);
     try { closed = await session.recover(); } catch (e) { log(`recover: ${e.message}`); }
@@ -613,7 +613,7 @@ async function main() {
   const voucher = settled ? rawToFlop(minBig(agg * voucherPerGn, escrow)) : '0 (not settled yet)';
   log(`done (${ended}): ${turns} turns, ${agg} G_n, about ${voucher} voucher; balance ${rawToFlop(startRaw)} -> ${rawToFlop(endRaw)} FLOP, fee loss ${loss.toFixed(4)} FLOP`);
   output(`sessions=${settled ? 1 : 0}\nremaining=${rawToFlop(endRaw)}${refused ? '\nhalted=1' : ''}`);
-  summary(`## Multi-turn review on FLOP\n\n- miner \`${chosen.miner}\`\n- channel \`${channelId ?? '-'}\`\n- ${turns} turns, ${agg} G_n, about ${voucher} voucher\n- ${ended}\n\n${report.join('\n')}`);
+  summary(`## Multi-turn review on FLOP\n\n- miner \`${chosen?.miner ?? '-'}\`\n- channel \`${channelId ?? '-'}\`\n- ${turns} turns, ${agg} G_n, about ${voucher} voucher\n- ${ended}\n\n${report.join('\n')}`);
   await api.disconnect();
 }
 
