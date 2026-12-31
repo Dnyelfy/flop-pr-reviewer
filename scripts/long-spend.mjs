@@ -448,20 +448,30 @@ async function main() {
   const envelope = (messages, max) => ({ version, model, messages, max_tokens: max });
   const warm = envelope([{ role: 'user', content: language === 'tr' ? 'Merhaba, hazır mısın? Tek kelimeyle yanıt ver.' : 'Hello, are you ready? Answer in one word.' }], 16);
   /** Verifies the next planned miner that has a signed offer to take; false when none is left. Buys nothing. */
+  // The SDK turns every refusal to give an offer into "none"; write down what the miner answered.
+  const offerFetch = (miner) => async (input, init) => {
+    const res = await fetch(input, init);
+    if (String(input).endsWith('/session/offer') && res.status !== 200) {
+      const text = await res.clone().text().catch(() => '');
+      log(`${miner.slice(0, 8)} answered the offer request with HTTP ${res.status}: ${text.replace(/\s+/g, ' ').slice(0, 200)}`);
+    }
+    return res;
+  };
   const queue = plans.slice(0, 15);
   const pickNext = async () => {
   chosen = undefined;
   opens = 0;
   prior = await debited();
-  // Before verifying: a miner's signed proof expires within about a minute.
-  if (!(await waitFreshHead(api, { log }))) log('the finalized head is still behind; trying anyway');
+  // Before verifying: a miner's signed proof expires within about a minute. The SDK signs on heads up to 16 s old, and
+  // waiting for a much fresher one took 15 to 70 s, in which the free places went to others.
+  if (!(await waitFreshHead(api, { log, maxLagMs: 11000 }))) log('the finalized head is still behind; trying anyway');
   while (queue.length) {
     const plan = queue.shift();
     try {
       session = undefined;
       await assertRoom(plan.miner);
       price = (() => { try { if (!entry) throw new Error('no catalog'); return cc.directModelFromCatalog(entry, plan.miner).price; } catch { return { prompt: { num: gnPerToken, scale: 1n }, completion: { num: gnPerToken, scale: 1n } }; } })();
-      runtime = await cc.createLongSessionRuntime({ api, endpoint: plan.endpoint, miner: plan.miner, turnTimeoutSeconds, indexerUrl: directory });
+      runtime = await cc.createLongSessionRuntime({ api, endpoint: plan.endpoint, miner: plan.miner, turnTimeoutSeconds, indexerUrl: directory, fetchImpl: offerFetch(plan.miner) });
       // Without an offer the SDK would open anyway, and the miner may then refuse to serve the paid channel: with no
       // price for such an opening it refuses to buy one, also when the offer is gone by the time of signing.
       // Offers are listed for everyone, and the second to use one pays the fee for nothing: leave out those already
