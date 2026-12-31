@@ -104,3 +104,11 @@ test('a good recent record does not hide older channels that timed out', async (
   assert.equal(minerSettles(rec(4, 4), rec(80, 20)), false);
   assert.equal(minerSettles(rec(8, 0), undefined), false);
 });
+
+test('a slightly weaker recent record passes only with a long good older one', async () => {
+  const { minerSettles } = await import('../scripts/long-spend.mjs');
+  const rec = (settled, timedOut) => ({ settled, timedOut, closed: settled + timedOut, ratio: settled / (settled + timedOut || 1), lastPaidHours: 0.1 });
+  assert.equal(minerSettles(rec(16, 2), rec(188, 12)), true);
+  assert.equal(minerSettles(rec(16, 2), rec(9, 1)), false);
+  assert.equal(minerSettles(rec(16, 2), rec(75, 25)), false);
+});

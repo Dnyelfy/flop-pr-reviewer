@@ -258,6 +258,8 @@ export const settlesMostly = (r) => r.closed >= 30 && r.ratio >= 0.7 && r.lastPa
 export function minerSettles(recent, older) {
   if (!older) return false;
   if (settlesReliably(recent)) return older.closed < 5 || older.ratio >= 0.7;
+  // Slightly weaker lately, but a long and good older record.
+  if (recent.closed >= 5 && recent.ratio >= 0.8 && recent.lastPaidHours <= 6) return older.closed >= 30 && older.ratio >= 0.8;
   return recent.closed < 5 && settlesMostly(older);
 }
 
@@ -342,7 +344,7 @@ async function main() {
   if (!ours) { log('our own channels could not be read, so unpaid miners are unknown; not opening'); output('sessions=0'); return; }
   const avoid = unpaidMiners(ours);
   if (avoid.size) log(`leaving out miners that have not settled our last channel: ${[...avoid].map((m) => m.slice(0, 8)).join(', ')}`);
-  let miners = await findMiners();
+  let miners = await findMiners().catch((err) => { log(`the miner list could not be read (${String(err.message).slice(0, 80)})`); return []; });
   log(`${miners.length} miners offer ${model} for at most ${rawToFlop(wanted)} FLOP`);
 
   const health = await stableEndpoint(rpc, 30000);
@@ -379,24 +381,34 @@ async function main() {
 
   // Probe miners: a fresh signed proof (fast, ready, complete identity) and free capacity; plan each one.
   let reader;
+  const olderPages = new Map();
+  const seen = new Map(JSON.parse(readFileSync(new URL('../src/known-miners.json', import.meta.url), 'utf8')).map((u) => [u, null]));
   const plans = [];
   const scanUntil = Date.now() + scanMinutes * 60000;
   for (let scan = 1; ; scan++) {
-  if (scan > 1) miners = await findMiners().catch(() => []);
-  if (miners.length) reader ??= await cc.createLongSessionRuntime({ api, endpoint: miners[0][1], miner: miners[0][0], turnTimeoutSeconds });
+  if (scan > 1) miners = await findMiners().catch((err) => { log(`the miner list could not be read (${String(err.message).slice(0, 80)})`); return []; });
+  // The list names only miners with an open offer right now and is often empty. The offer is asked for from the miner
+  // itself, so miners seen before are asked too; their signed proof says who they are.
+  for (const [miner, endpoint] of miners) seen.set(endpoint.replace(/\/$/, ''), miner);
+  miners = [...seen].map(([endpoint, miner]) => [miner, endpoint]);
   const why = { unready: 0, full: 0, unfit: 0, silent: 0 };
-  await eachOf(miners, 10, async ([miner, endpoint]) => {
+  await eachOf(miners, 20, async ([named, endpoint]) => {
+    let miner = named;
     const t0 = Date.now();
     try {
-      const { proof } = await cc.requestSessionInfoProof(endpoint, fetch, AbortSignal.timeout(10000), 2);
+      const { proof } = await cc.requestSessionInfoProof(endpoint, fetch, AbortSignal.timeout(8000), 2);
       const ms = Date.now() - t0;
       const identity = identityFromProof(proof?.model_identity);
       if (proof?.ready !== true || !identity || Buffer.from(identity.modelHash).toString('hex') !== modelHash.replace(/^0x/, '')) { why.unready++; return; }
-      if (encodeAddress(hexBytes(proof.account_id), 42) !== encodeAddress(miner, 42)) { why.unready++; return; }
-      const cap = await reader.capacity(miner);
+      const account = encodeAddress(hexBytes(proof.account_id), 42);
+      if (miner && account !== encodeAddress(miner, 42)) { why.unready++; return; }
+      miner = account;
+      if (avoid.has(miner) || plans.some((p) => p.miner === miner)) return;
+      reader ??= Promise.resolve(cc.createLongSessionRuntime({ api, endpoint, miner, turnTimeoutSeconds })).catch((err) => { reader = undefined; throw err; });
+      const cap = await (await reader).capacity(miner);
       if (!cap?.fits || !(cap.rate > 0n)) { why.full++; return; }
       const plan = planFor({ rate: cap.rate, cap: cap.cap ?? null, tariff, budget, turnGn, turnWallBlocks: 30n, maxBlocks: minBig(maxWindowBlocks, maxBare), tailBlocks });
-      if (plan) plans.push({ miner, endpoint, ms, room: Number(cap.free / cap.rate), identity, enclaveKey: proof.enclave_key, ...plan });
+      if (plan && !plans.some((p) => p.miner === miner)) plans.push({ miner, endpoint, ms, room: Number(cap.free / cap.rate), identity, enclaveKey: proof.enclave_key, ...plan });
       else why.unfit++;
     } catch { why.silent++; /* silent or unready miner: skip */ }
   });
@@ -417,13 +429,20 @@ async function main() {
         read++;
         const recent = p.record;
         const maybeBusy = recent.closed < 5 && recent.lastPaidHours <= 1;
-        if (settlesReliably(recent) || maybeBusy) {
+        if ((recent.closed >= 5 && recent.ratio >= 0.8 && recent.lastPaidHours <= 6) || maybeBusy) {
           // The newest channels alone mislead: paid ones close within the hour, unpaid ones only when they time out.
-          const pages = await Promise.all([0, 100, 200, 300, 400].map(async (offset) => {
-            const page = await fetch(`${explorer}/api/compute-channels?miner=${p.miner}&limit=100&offset=${offset}`, { signal: AbortSignal.timeout(20000) });
-            return page.ok ? (await page.json()).data ?? null : null;
-          })).catch(() => [null]);
+          const known = olderPages.get(p.miner);
+          const pages = known && Date.now() - known.at < 10 * 60000 ? known.pages : await Promise.all([0, 100, 200, 300, 400].map(async (offset) => {
+            for (let i = 0; i < 3; i++) {
+              if (i) await sleep(3000);
+              const page = await fetch(`${explorer}/api/compute-channels?miner=${p.miner}&limit=100&offset=${offset}`, { signal: AbortSignal.timeout(20000) })
+                .then((x) => (x.ok ? x.json() : null)).catch(() => null);
+              if (Array.isArray(page?.data)) return page.data;
+            }
+            return null;
+          }));
           if (pages.includes(null)) { log(`not choosing ${p.miner.slice(0, 8)}: its older channels could not be read`); return; }
+          olderPages.set(p.miner, { at: known?.pages === pages ? known.at : Date.now(), pages });
           p.older = olderRecord(pages.flat(), recent.lastPaidHours);
           p.busy = maybeBusy;
           if (maybeBusy || p.older.closed >= 5) p.record = p.older;
