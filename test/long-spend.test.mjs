@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { identityFromProof, planFor, rankPlans, turnMessages } from '../scripts/long-spend.mjs';
+import { ownChannels, identityFromProof, planFor, rankPlans, turnMessages } from '../scripts/long-spend.mjs';
 
 const H = 'ab'.repeat(32);
 
@@ -82,4 +82,14 @@ test('unpaidMiners names miners whose recent channel of ours is not settled', as
   const now = 100 * 3600e3; const at = (h) => now - h * 3600e3;
   const set = unpaidMiners([{ miner: 'a', status: 'open', openedAt: at(1) }, { miner: 'b', status: 'settled', openedAt: at(1) }, { miner: 'c', status: 'timedout', openedAt: at(30) }], now);
   assert.deepEqual([...set], ['a']);
+});
+
+test('our own channels are asked for again, and stay unknown when the explorer never answers', async () => {
+  const wait = async () => {};
+  let n = 0;
+  const flaky = async () => (++n < 3 ? { ok: false } : { ok: true, json: async () => ({ data: [{ channelId: '0x1' }] }) });
+  assert.equal((await ownChannels('u', { fetchImpl: flaky, wait })).length, 1);
+  assert.equal(n, 3);
+  assert.equal(await ownChannels('u', { fetchImpl: async () => { throw new Error('down'); }, wait }), null);
+  assert.equal(await ownChannels('u', { fetchImpl: async () => ({ ok: true, json: async () => ({ data: [] }) }), wait }), null);
 });

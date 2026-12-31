@@ -241,6 +241,15 @@ export function olderRecord(channels, lastPaidHours, nowMs = Date.now()) {
 export function unpaidMiners(channels, nowMs = Date.now()) {
   return new Set(channels.filter((c) => c.status !== 'settled' && nowMs - c.openedAt < 24 * 3600e3).map((c) => c.miner));
 }
+/** Our channels from the explorer, asking up to six times; null when it never gives a list. */
+export async function ownChannels(url, { fetchImpl = fetch, wait = sleep, tries = 6 } = {}) {
+  for (let i = 0; i < tries; i++) {
+    if (i) await wait(20000);
+    const body = await fetchImpl(url, { signal: AbortSignal.timeout(15000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (Array.isArray(body?.data) && body.data.length) return body.data;
+  }
+  return null;
+}
 export const settlesMostly = (r) => r.closed >= 30 && r.ratio >= 0.7 && r.lastPaidHours <= 1;
 
 /**
@@ -319,9 +328,10 @@ async function main() {
     && BigInt(r.offer.minEscrow) <= wanted && r.routable !== false && r.capacity_fits !== false && !avoid.has(r.offer.miner));
   return [...new Map(rows.map((r) => [r.offer.miner, r.endpoint])).entries()].slice(0, probeMiners);
   };
-  const ours = await fetch(`${explorer}/api/compute-channels?agent=${signer.address}&limit=30`, { signal: AbortSignal.timeout(15000) })
-    .then((res) => (res.ok ? res.json() : null)).catch(() => null);
-  const avoid = unpaidMiners(ours?.data ?? []);
+  const ours = await ownChannels(`${explorer}/api/compute-channels?agent=${signer.address}&limit=30`);
+  // Unknown is not "none": without this list a miner that just took a deposit for nothing could get another one.
+  if (!ours) { log('our own channels could not be read, so unpaid miners are unknown; not opening'); output('sessions=0'); return; }
+  const avoid = unpaidMiners(ours);
   if (avoid.size) log(`leaving out miners that have not settled our last channel: ${[...avoid].map((m) => m.slice(0, 8)).join(', ')}`);
   let miners = await findMiners();
   log(`${miners.length} miners offer ${model} for at most ${rawToFlop(wanted)} FLOP`);
