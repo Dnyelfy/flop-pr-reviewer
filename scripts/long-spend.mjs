@@ -87,6 +87,8 @@ const maxOfferSeconds = Number(env('MAX_OFFER_SECONDS', '7300'));
 const maxTurnMinutes = Number(env('MAX_TURN_MINUTES', '80'));
 const turnTimeoutSeconds = 300;
 const sparePlaces = Number(env('SPARE_PLACES', '1'));
+// Places free up for moments only, so a run without a miner keeps looking this long before it ends.
+const scanMinutes = Number(env('SCAN_MINUTES', '12'));
 const safetyBlocks = 40n;
 const closeBlocks = 100n;
 const maxTurnsWanted = Number(env('LONG_MAX_TURNS', '64'));
@@ -303,9 +305,12 @@ async function main() {
   const modelHash = entry?.['x-flop']?.model_hash ?? env('FLOP_MODEL_HASH', KNOWN_MODELS[model]?.hash ?? '');
   if (!modelHash) throw new Error(`no registry hash known for ${model}`);
   const context = entry?.context_length ?? KNOWN_MODELS[model]?.context ?? 32768;
+  const findMiners = async () => {
   const rows = (await fetchOfferRows(directory, { modelHash, pages: 5 })).filter((r) => r.offer?.modelHash === modelHash && /^https:\/\//.test(r.endpoint ?? '')
     && BigInt(r.offer.minEscrow) <= wanted && r.routable !== false && r.capacity_fits !== false);
-  const miners = [...new Map(rows.map((r) => [r.offer.miner, r.endpoint])).entries()].slice(0, probeMiners);
+  return [...new Map(rows.map((r) => [r.offer.miner, r.endpoint])).entries()].slice(0, probeMiners);
+  };
+  let miners = await findMiners();
   log(`${miners.length} miners offer ${model} for at most ${rawToFlop(wanted)} FLOP`);
 
   const health = await stableEndpoint(rpc, 30000);
@@ -341,21 +346,27 @@ async function main() {
   log(`code slice ${code.length} chars (${slices.length} slices); about ${promptTokens} prompt tokens, ${turnGn} G_n per turn`);
 
   // Probe miners: a fresh signed proof (fast, ready, complete identity) and free capacity; plan each one.
-  const reader = await cc.createLongSessionRuntime({ api, endpoint: miners[0][1], miner: miners[0][0], turnTimeoutSeconds });
+  let reader;
   const plans = [];
+  const scanUntil = Date.now() + scanMinutes * 60000;
+  for (let scan = 1; ; scan++) {
+  if (scan > 1) miners = await findMiners().catch(() => []);
+  if (miners.length) reader ??= await cc.createLongSessionRuntime({ api, endpoint: miners[0][1], miner: miners[0][0], turnTimeoutSeconds });
+  const why = { unready: 0, full: 0, unfit: 0, silent: 0 };
   for (const [miner, endpoint] of miners) {
     const t0 = Date.now();
     try {
       const { proof } = await cc.requestSessionInfoProof(endpoint, fetch, AbortSignal.timeout(10000), 2);
       const ms = Date.now() - t0;
       const identity = identityFromProof(proof?.model_identity);
-      if (proof?.ready !== true || !identity || Buffer.from(identity.modelHash).toString('hex') !== modelHash.replace(/^0x/, '')) continue;
-      if (encodeAddress(hexBytes(proof.account_id), 42) !== encodeAddress(miner, 42)) continue;
+      if (proof?.ready !== true || !identity || Buffer.from(identity.modelHash).toString('hex') !== modelHash.replace(/^0x/, '')) { why.unready++; continue; }
+      if (encodeAddress(hexBytes(proof.account_id), 42) !== encodeAddress(miner, 42)) { why.unready++; continue; }
       const cap = await reader.capacity(miner);
-      if (!cap?.fits || !(cap.rate > 0n)) continue;
+      if (!cap?.fits || !(cap.rate > 0n)) { why.full++; continue; }
       const plan = planFor({ rate: cap.rate, cap: cap.cap ?? null, tariff, budget, turnGn, turnWallBlocks: 30n, maxBlocks: minBig(maxWindowBlocks, maxBare), tailBlocks });
       if (plan) plans.push({ miner, endpoint, ms, room: Number(cap.free / cap.rate), identity, enclaveKey: proof.enclave_key, ...plan });
-    } catch { /* silent or unready miner: skip */ }
+      else why.unfit++;
+    } catch { why.silent++; /* silent or unready miner: skip */ }
   }
   // An opening takes a minute or two to be included. A miner with one place left is often full by then, and the
   // failed opening still costs its fee, so those with places to spare come first.
@@ -388,6 +399,10 @@ async function main() {
     // The miners with the better record first; the sort keeps the order within each group.
     plans.splice(0, plans.length, ...kept.sort((a, b) => (a.busy ? 1 : 0) - (b.busy ? 1 : 0)));
     break;
+  }
+  if (plans.length || Date.now() >= scanUntil) break;
+  log(`look ${scan}: ${miners.length} miners, ${why.full} full, ${why.unready} not ready, ${why.silent} silent, ${why.unfit} do not fit; looking again in 20 s`);
+  await sleep(20000);
   }
   for (const p of plans.slice(0, 5)) log(`candidate ${p.miner.slice(0, 8)} ${new URL(p.endpoint).host} ${p.ms}ms room ${p.room} settled ${p.record ? `${p.record.settled}/${p.record.closed}` : '?'} rate ${p.allow} window ${p.window} escrow ${rawToFlop(p.escrow)} FLOP, about ${p.turns} turns, ${p.gn} G_n, ~${rawToFlop(p.gn * voucherPerGn)} voucher`);
   if (!plans.length) { log(`no miner fits a channel of at most ${rawToFlop(budget)} FLOP`); output('sessions=0'); await api.disconnect(); return; }
