@@ -31,6 +31,11 @@ const log = (m) => console.log(`[long-spend] ${new Date().toISOString().slice(11
 const summary = (s) => { if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, s + '\n'); };
 const output = (s) => { if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, s + '\n'); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Runs `work` on every item, at most `limit` at a time: free places last seconds, so checks cannot go one by one. */
+export async function eachOf(items, limit, work) {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => { while (queue.length) await work(queue.shift()); }));
+}
 const minBig = (...v) => v.reduce((a, b) => (b < a ? b : a));
 // A dropped RPC socket (the testnet's public RPC closes connections under load): wait for the reconnect and repeat.
 const TRANSIENT_RPC = /WebSocket is not connected|disconnected from|No response received from RPC|Abnormal Closure|\b1006\b|socket hang up|ECONNRESET|ETIMEDOUT/i;
@@ -353,21 +358,21 @@ async function main() {
   if (scan > 1) miners = await findMiners().catch(() => []);
   if (miners.length) reader ??= await cc.createLongSessionRuntime({ api, endpoint: miners[0][1], miner: miners[0][0], turnTimeoutSeconds });
   const why = { unready: 0, full: 0, unfit: 0, silent: 0 };
-  for (const [miner, endpoint] of miners) {
+  await eachOf(miners, 10, async ([miner, endpoint]) => {
     const t0 = Date.now();
     try {
       const { proof } = await cc.requestSessionInfoProof(endpoint, fetch, AbortSignal.timeout(10000), 2);
       const ms = Date.now() - t0;
       const identity = identityFromProof(proof?.model_identity);
-      if (proof?.ready !== true || !identity || Buffer.from(identity.modelHash).toString('hex') !== modelHash.replace(/^0x/, '')) { why.unready++; continue; }
-      if (encodeAddress(hexBytes(proof.account_id), 42) !== encodeAddress(miner, 42)) { why.unready++; continue; }
+      if (proof?.ready !== true || !identity || Buffer.from(identity.modelHash).toString('hex') !== modelHash.replace(/^0x/, '')) { why.unready++; return; }
+      if (encodeAddress(hexBytes(proof.account_id), 42) !== encodeAddress(miner, 42)) { why.unready++; return; }
       const cap = await reader.capacity(miner);
-      if (!cap?.fits || !(cap.rate > 0n)) { why.full++; continue; }
+      if (!cap?.fits || !(cap.rate > 0n)) { why.full++; return; }
       const plan = planFor({ rate: cap.rate, cap: cap.cap ?? null, tariff, budget, turnGn, turnWallBlocks: 30n, maxBlocks: minBig(maxWindowBlocks, maxBare), tailBlocks });
       if (plan) plans.push({ miner, endpoint, ms, room: Number(cap.free / cap.rate), identity, enclaveKey: proof.enclave_key, ...plan });
       else why.unfit++;
     } catch { why.silent++; /* silent or unready miner: skip */ }
-  }
+  });
   // An opening takes a minute or two to be included. A miner with one place left is often full by then, and the
   // failed opening still costs its fee, so those with places to spare come first.
   plans.splice(0, plans.length, ...rankPlans(plans));
@@ -376,10 +381,11 @@ async function main() {
   for (let round = 1; ; round++) {
     let read = 0;
     const kept = [];
-    for (const p of plans.slice(0, 15)) {
+    const ranked = plans.slice(0, 15);
+    await eachOf(ranked, 5, async (p) => {
       try {
         const res = await fetch(`${explorer}/api/miners/${p.miner}`, { signal: AbortSignal.timeout(10000) });
-        if (!res.ok) continue;
+        if (!res.ok) return;
         p.record = settleRecord(await res.json());
         read++;
         if (!settlesReliably(p.record) && p.record.closed < 5 && p.record.lastPaidHours <= 1) {
@@ -393,7 +399,8 @@ async function main() {
         if (p.busy ? settlesMostly(p.record) : settlesReliably(p.record)) kept.push(p);
         else log(`not choosing ${p.miner.slice(0, 8)}: ${p.record.settled} settled, ${p.record.timedOut} timed out of its recent channels, last paid ${p.record.lastPaidHours.toFixed(1)} h ago`);
       } catch { /* explorer slow: skip this one */ }
-    }
+    });
+    kept.sort((a, b) => ranked.indexOf(a) - ranked.indexOf(b));
     if (read === 0 && plans.length && round < 4) { log('FLOPScan could not be read; asking again in 20 s'); await new Promise((r) => setTimeout(r, 20000)); continue; }
     if (read === 0 && plans.length) log('FLOPScan could not be read; no miner is chosen without its settle record');
     // The miners with the better record first; the sort keeps the order within each group.

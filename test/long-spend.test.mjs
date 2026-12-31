@@ -69,3 +69,10 @@ test('a busy miner is judged by its channels of 3 to 12 hours ago', async () => 
   assert.equal(settlesMostly(olderRecord([...make(20, 'settled', 5), ...make(20, 'timedout', 5)], 0.1, now)), false);
   assert.equal(settlesMostly(olderRecord([], 0.1, now)), false);
 });
+
+test('eachOf handles every item without passing the limit', async () => {
+  const { eachOf } = await import('../scripts/long-spend.mjs');
+  let now = 0, most = 0; const seen = [];
+  await eachOf([1, 2, 3, 4, 5, 6, 7], 3, async (n) => { most = Math.max(most, ++now); await new Promise((r) => setTimeout(r, 5)); seen.push(n); now--; });
+  assert.deepEqual(seen.sort(), [1, 2, 3, 4, 5, 6, 7]); assert.equal(most, 3);
+});
