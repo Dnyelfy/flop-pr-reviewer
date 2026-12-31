@@ -76,3 +76,10 @@ test('eachOf handles every item without passing the limit', async () => {
   await eachOf([1, 2, 3, 4, 5, 6, 7], 3, async (n) => { most = Math.max(most, ++now); await new Promise((r) => setTimeout(r, 5)); seen.push(n); now--; });
   assert.deepEqual(seen.sort(), [1, 2, 3, 4, 5, 6, 7]); assert.equal(most, 3);
 });
+
+test('unpaidMiners names miners whose recent channel of ours is not settled', async () => {
+  const { unpaidMiners } = await import('../scripts/long-spend.mjs');
+  const now = 100 * 3600e3; const at = (h) => now - h * 3600e3;
+  const set = unpaidMiners([{ miner: 'a', status: 'open', openedAt: at(1) }, { miner: 'b', status: 'settled', openedAt: at(1) }, { miner: 'c', status: 'timedout', openedAt: at(30) }], now);
+  assert.deepEqual([...set], ['a']);
+});
