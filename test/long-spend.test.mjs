@@ -56,3 +56,16 @@ test('rankPlans puts spare places first, but slow miners last', () => {
   assert.deepEqual(ids, ['best', 'roomy', 'tight', 'slow']);
   assert.deepEqual(rankPlans([]), []);
 });
+
+test('a busy miner is judged by its channels of 3 to 12 hours ago', async () => {
+  const { olderRecord, settlesMostly } = await import('../scripts/long-spend.mjs');
+  const now = 1e12;
+  const make = (n, status, hours, from = 0) => Array.from({ length: n }, (_, i) => ({ channelId: `${status}${hours}-${i + from}`, status, openedAt: now - hours * 3600e3 }));
+  const good = [...make(60, 'open', 1), ...make(40, 'settled', 1), ...make(30, 'settled', 5), ...make(10, 'timedout', 5), ...make(9, 'timedout', 20)];
+  const r = olderRecord([...good, ...good], 0.1, now);
+  assert.deepEqual([r.settled, r.timedOut, r.closed], [30, 10, 40]);
+  assert.equal(settlesMostly(r), true);
+  assert.equal(settlesMostly({ ...r, lastPaidHours: 3 }), false);
+  assert.equal(settlesMostly(olderRecord([...make(20, 'settled', 5), ...make(20, 'timedout', 5)], 0.1, now)), false);
+  assert.equal(settlesMostly(olderRecord([], 0.1, now)), false);
+});

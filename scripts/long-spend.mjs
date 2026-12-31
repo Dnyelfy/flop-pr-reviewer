@@ -217,6 +217,22 @@ export function settleRecord(miner, nowMs = Date.now()) {
 export const settlesReliably = (r) => r.closed >= 5 && r.ratio >= 0.9 && r.lastPaidHours <= 6;
 
 /**
+ * The record of a busy miner, whose newest channels are all still open: its channels opened 3 to 12 hours ago, old
+ * enough to have been paid or to have timed out. A channel also times out when its agent leaves, so busy miners sit
+ * near 75%; `settlesMostly` asks for 70% of at least 30.
+ */
+export function olderRecord(channels, lastPaidHours, nowMs = Date.now()) {
+  const old = channels.filter((c) => nowMs - c.openedAt >= 3 * 3600e3 && nowMs - c.openedAt <= 12 * 3600e3);
+  const seen = new Map(old.map((c) => [c.channelId, c.status]));
+  const count = (...states) => [...seen.values()].filter((x) => states.includes(x)).length;
+  const settled = count('settled');
+  const timedOut = count('timedout', 'refunded');
+  const closed = settled + timedOut;
+  return { settled, timedOut, closed, ratio: closed ? settled / closed : 0, lastPaidHours };
+}
+export const settlesMostly = (r) => r.closed >= 30 && r.ratio >= 0.7 && r.lastPaidHours <= 1;
+
+/**
  * Most spare places first (ten are plenty), since a nearly full miner can fill up before the open lands. Only miners
  * that do at least 80% of the best one's work count first: the voucher follows the work, and it costs the same fee.
  */
@@ -355,13 +371,22 @@ async function main() {
         if (!res.ok) continue;
         p.record = settleRecord(await res.json());
         read++;
-        if (settlesReliably(p.record)) kept.push(p);
+        if (!settlesReliably(p.record) && p.record.closed < 5 && p.record.lastPaidHours <= 1) {
+          const pages = await Promise.all([200, 300, 400].map(async (offset) => {
+            const page = await fetch(`${explorer}/api/compute-channels?miner=${p.miner}&limit=100&offset=${offset}`, { signal: AbortSignal.timeout(20000) });
+            return page.ok ? (await page.json()).data ?? [] : [];
+          })).catch(() => []);
+          p.record = olderRecord(pages.flat(), p.record.lastPaidHours);
+          p.busy = true;
+        }
+        if (p.busy ? settlesMostly(p.record) : settlesReliably(p.record)) kept.push(p);
         else log(`not choosing ${p.miner.slice(0, 8)}: ${p.record.settled} settled, ${p.record.timedOut} timed out of its recent channels, last paid ${p.record.lastPaidHours.toFixed(1)} h ago`);
       } catch { /* explorer slow: skip this one */ }
     }
     if (read === 0 && plans.length && round < 4) { log('FLOPScan could not be read; asking again in 20 s'); await new Promise((r) => setTimeout(r, 20000)); continue; }
     if (read === 0 && plans.length) log('FLOPScan could not be read; no miner is chosen without its settle record');
-    plans.splice(0, plans.length, ...kept);
+    // The miners with the better record first; the sort keeps the order within each group.
+    plans.splice(0, plans.length, ...kept.sort((a, b) => (a.busy ? 1 : 0) - (b.busy ? 1 : 0)));
     break;
   }
   for (const p of plans.slice(0, 5)) log(`candidate ${p.miner.slice(0, 8)} ${new URL(p.endpoint).host} ${p.ms}ms room ${p.room} settled ${p.record ? `${p.record.settled}/${p.record.closed}` : '?'} rate ${p.allow} window ${p.window} escrow ${rawToFlop(p.escrow)} FLOP, about ${p.turns} turns, ${p.gn} G_n, ~${rawToFlop(p.gn * voucherPerGn)} voucher`);
