@@ -251,6 +251,15 @@ export async function ownChannels(url, { fetchImpl = fetch, wait = sleep, tries 
   return null;
 }
 export const settlesMostly = (r) => r.closed >= 30 && r.ratio >= 0.7 && r.lastPaidHours <= 1;
+/**
+ * Whether a miner may get a channel. On 31 Dec one showed 8 of 8 recent channels settled while most of its older ones
+ * had timed out, and it took 6 FLOP for nothing: a good recent record counts only if the older one does not refute it.
+ */
+export function minerSettles(recent, older) {
+  if (!older) return false;
+  if (settlesReliably(recent)) return older.closed < 5 || older.ratio >= 0.7;
+  return recent.closed < 5 && settlesMostly(older);
+}
 
 /**
  * Most spare places first (ten are plenty), since a nearly full miner can fill up before the open lands. Only miners
@@ -406,15 +415,20 @@ async function main() {
         if (!res.ok) return;
         p.record = settleRecord(await res.json());
         read++;
-        if (!settlesReliably(p.record) && p.record.closed < 5 && p.record.lastPaidHours <= 1) {
-          const pages = await Promise.all([200, 300, 400].map(async (offset) => {
+        const recent = p.record;
+        const maybeBusy = recent.closed < 5 && recent.lastPaidHours <= 1;
+        if (settlesReliably(recent) || maybeBusy) {
+          // The newest channels alone mislead: paid ones close within the hour, unpaid ones only when they time out.
+          const pages = await Promise.all([0, 100, 200, 300, 400].map(async (offset) => {
             const page = await fetch(`${explorer}/api/compute-channels?miner=${p.miner}&limit=100&offset=${offset}`, { signal: AbortSignal.timeout(20000) });
-            return page.ok ? (await page.json()).data ?? [] : [];
-          })).catch(() => []);
-          p.record = olderRecord(pages.flat(), p.record.lastPaidHours);
-          p.busy = true;
+            return page.ok ? (await page.json()).data ?? null : null;
+          })).catch(() => [null]);
+          if (pages.includes(null)) { log(`not choosing ${p.miner.slice(0, 8)}: its older channels could not be read`); return; }
+          p.older = olderRecord(pages.flat(), recent.lastPaidHours);
+          p.busy = maybeBusy;
+          if (maybeBusy || p.older.closed >= 5) p.record = p.older;
         }
-        if (p.busy ? settlesMostly(p.record) : settlesReliably(p.record)) kept.push(p);
+        if (minerSettles(recent, p.older)) kept.push(p);
         else log(`not choosing ${p.miner.slice(0, 8)}: ${p.record.settled} settled, ${p.record.timedOut} timed out of its recent channels, last paid ${p.record.lastPaidHours.toFixed(1)} h ago`);
       } catch { /* explorer slow: skip this one */ }
     });

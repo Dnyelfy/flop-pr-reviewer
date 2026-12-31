@@ -93,3 +93,14 @@ test('our own channels are asked for again, and stay unknown when the explorer n
   assert.equal(await ownChannels('u', { fetchImpl: async () => { throw new Error('down'); }, wait }), null);
   assert.equal(await ownChannels('u', { fetchImpl: async () => ({ ok: true, json: async () => ({ data: [] }) }), wait }), null);
 });
+
+test('a good recent record does not hide older channels that timed out', async () => {
+  const { minerSettles } = await import('../scripts/long-spend.mjs');
+  const rec = (settled, timedOut) => ({ settled, timedOut, closed: settled + timedOut, ratio: settled / (settled + timedOut || 1), lastPaidHours: 0.1 });
+  assert.equal(minerSettles(rec(8, 0), rec(31, 118)), false);
+  assert.equal(minerSettles(rec(27, 1), rec(80, 20)), true);
+  assert.equal(minerSettles(rec(8, 0), rec(2, 0)), true);
+  assert.equal(minerSettles(rec(0, 0), rec(80, 20)), true);
+  assert.equal(minerSettles(rec(4, 4), rec(80, 20)), false);
+  assert.equal(minerSettles(rec(8, 0), undefined), false);
+});
