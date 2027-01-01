@@ -263,11 +263,15 @@ export function minerSettles(recent, older) {
   return recent.closed < 5 && settlesMostly(older);
 }
 
-/** Free places of a miner at `block`, from its raw capacity ledger and the cap and rate read before. */
+/**
+ * Free places of a miner at `block`, from its raw reservations and the cap and rate read before. The chain keeps them
+ * as a list, newer runtimes as a ledger.
+ */
 export function placesLeft(ledger, block, cap, rate) {
   if (!(cap > 0n) || !(rate > 0n)) return 0;
   const big = (v) => BigInt(String(v));
   let reserved = 0n;
+  if (ledger?.pendingReleaseBlock === undefined) ledger = ledger && { pendingReleaseBlock: 0, pendingReleaseRate: 0, expiries: ledger };
   if (ledger) {
     if (big(ledger.pendingReleaseBlock) > block) reserved += big(ledger.pendingReleaseRate);
     for (const e of ledger.expiries) if (big(e.lapsesAt) > block) reserved += big(e.rateGnPerSec);
@@ -450,11 +454,12 @@ async function main() {
       const list = [...paying].filter(([miner]) => (restUntil.get(miner) ?? 0) <= Date.now());
       try {
         // One request for all of them: asking for each in turn made the public RPC stop answering.
-        const ledgers = list.length ? await api.query.computeChannel.minerCapacityLedger.multi(list.map(([miner]) => miner)) : [];
+        const pallet = api.query.computeChannel;
+        const ledgers = list.length ? await (pallet.minerCapacityLedger ?? pallet.minerCapacityReservations).multi(list.map(([miner]) => miner)) : [];
         const block = list.length ? BigInt((await api.rpc.chain.getHeader()).number.toString()) : 0n;
         ledgers.forEach((raw, k) => {
           const [miner, { endpoint, cap, rate }] = list[k];
-          const places = placesLeft(raw.isSome ? raw.unwrap() : null, block, cap, rate);
+          const places = placesLeft(raw.isNone ? null : raw.isSome ? raw.unwrap() : raw, block, cap, rate);
           watched.most = Math.max(watched.most, places);
           if (places >= 1 + sparePlaces) hot.push([miner, endpoint]);
         });

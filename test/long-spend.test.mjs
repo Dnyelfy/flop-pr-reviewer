@@ -120,4 +120,7 @@ test('placesLeft counts only reservations and releases that are still live', () 
   assert.equal(placesLeft(null, 100n, 100n, 10n), 10);
   assert.equal(placesLeft(ledger, 100n, 25n, 10n), 0);
   assert.equal(placesLeft(null, 100n, 0n, 0n), 0);
+  // The runtime in use keeps a plain list.
+  assert.equal(placesLeft(ledger.expiries, 100n, 100n, 10n), 8);
+  assert.equal(placesLeft([], 100n, 100n, 10n), 10);
 });
