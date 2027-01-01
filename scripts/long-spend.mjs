@@ -407,6 +407,8 @@ async function main() {
       reader ??= Promise.resolve(cc.createLongSessionRuntime({ api, endpoint, miner, turnTimeoutSeconds })).catch((err) => { reader = undefined; throw err; });
       const cap = await (await reader).capacity(miner);
       if (!cap?.fits || !(cap.rate > 0n)) { why.full++; return; }
+      // assertRoom refuses these before signing, which would end the run; looking on finds a roomier miner sooner.
+      if (cap.free / cap.rate < BigInt(1 + sparePlaces)) { why.full++; return; }
       const plan = planFor({ rate: cap.rate, cap: cap.cap ?? null, tariff, budget, turnGn, turnWallBlocks: 30n, maxBlocks: minBig(maxWindowBlocks, maxBare), tailBlocks });
       if (plan && !plans.some((p) => p.miner === miner)) plans.push({ miner, endpoint, ms, room: Number(cap.free / cap.rate), identity, enclaveKey: proof.enclave_key, ...plan });
       else why.unfit++;
