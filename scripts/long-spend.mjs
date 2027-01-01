@@ -385,17 +385,84 @@ async function main() {
   const seen = new Map(JSON.parse(readFileSync(new URL('../src/known-miners.json', import.meta.url), 'utf8')).map((u) => [u, null]));
   const plans = [];
   const scanUntil = Date.now() + scanMinutes * 60000;
+  /** Reads a miner's settle record into `p` and judges it; null when the explorer did not answer. */
+  const checkRecord = async (p, quiet = false) => {
+      try {
+        const res = await fetch(`${explorer}/api/miners/${p.miner}`, { signal: AbortSignal.timeout(10000) });
+        if (!res.ok) return null;
+        p.record = settleRecord(await res.json());
+        const recent = p.record;
+        const maybeBusy = recent.closed < 5 && recent.lastPaidHours <= 1;
+        if ((recent.closed >= 5 && recent.ratio >= 0.8 && recent.lastPaidHours <= 6) || maybeBusy) {
+          // The newest channels alone mislead: paid ones close within the hour, unpaid ones only when they time out.
+          const known = olderPages.get(p.miner);
+          const pages = known && Date.now() - known.at < 10 * 60000 ? known.pages : await Promise.all([0, 100, 200, 300, 400].map(async (offset) => {
+            for (let i = 0; i < 3; i++) {
+              if (i) await sleep(3000);
+              const page = await fetch(`${explorer}/api/compute-channels?miner=${p.miner}&limit=100&offset=${offset}`, { signal: AbortSignal.timeout(20000) })
+                .then((x) => (x.ok ? x.json() : null)).catch(() => null);
+              if (Array.isArray(page?.data)) return page.data;
+            }
+            return null;
+          }));
+          if (pages.includes(null)) { log(`not choosing ${p.miner.slice(0, 8)}: its older channels could not be read`); return { p, pays: false }; }
+          olderPages.set(p.miner, { at: known?.pages === pages ? known.at : Date.now(), pages });
+          p.older = olderRecord(pages.flat(), recent.lastPaidHours);
+          p.busy = maybeBusy;
+          if (maybeBusy || p.older.closed >= 5) p.record = p.older;
+        }
+        const pays = minerSettles(recent, p.older);
+        if (!pays && !quiet) log(`not choosing ${p.miner.slice(0, 8)}: ${p.record.settled} settled, ${p.record.timedOut} timed out of its recent channels, last paid ${p.record.lastPaidHours.toFixed(1)} h ago`);
+        return { p, pays };
+      } catch { return null; /* explorer slow: skip this one */ }
+  };
+  // A full look takes ten seconds or more on top of its pause, and free places go within seconds. So the miners that pay
+  // are learned once per run, and between looks only their room is read, at the newest block, every few seconds.
+  const known = new Map();
+  const paying = new Map();
+  let learning = null;
+  const learnPaying = async () => {
+    await eachOf([...known], 4, async ([miner, endpoint]) => {
+      const checked = await checkRecord({ miner }, true);
+      if (checked?.pays) paying.set(miner, endpoint);
+    });
+    log(`watching the room of ${paying.size} miners that pay, of ${known.size} known`);
+  };
+  const restUntil = new Map();
+  /** The paying miners that have places to spare now, waiting up to `ms` for one; empty when none gets any. */
+  const waitForRoom = async (ms) => {
+    const stopAt = Date.now() + ms;
+    for (;;) {
+      const hot = [];
+      try {
+        const head = await api.rpc.chain.getBlockHash();
+        await eachOf([...paying], 15, async ([miner, endpoint]) => {
+          if ((restUntil.get(miner) ?? 0) > Date.now()) return;
+          const cap = await cc.readMinerCapacity(api, miner, head).catch(() => null);
+          if (cap?.fits && cap.rate > 0n && cap.free / cap.rate >= BigInt(1 + sparePlaces)) hot.push([miner, endpoint]);
+        });
+      } catch { /* the RPC is reconnecting: the next round asks again */ }
+      // One that has room but gives no offer must not hold up the others.
+      for (const [miner] of hot) restUntil.set(miner, Date.now() + 45000);
+      if (hot.length || Date.now() >= stopAt) return hot;
+      await sleep(3000);
+    }
+  };
   let scan = 0;
+  let hot = [];
   /** Looks for miners to open with until some are found or the time is up; fills `plans`. Buys nothing. */
   const look = async () => {
   plans.length = 0;
   for (;;) {
   scan++;
-  if (scan > 1) miners = await findMiners().catch((err) => { log(`the miner list could not be read (${String(err.message).slice(0, 80)})`); return []; });
+  const quick = hot.length > 0;
+  if (scan > 1 && !quick) miners = await findMiners().catch((err) => { log(`the miner list could not be read (${String(err.message).slice(0, 80)})`); return []; });
   // The list names only miners with an open offer right now and is often empty. The offer is asked for from the miner
   // itself, so miners seen before are asked too; their signed proof says who they are.
-  for (const [miner, endpoint] of miners) seen.set(endpoint.replace(/\/$/, ''), miner);
-  miners = [...seen].map(([endpoint, miner]) => [miner, endpoint]);
+  if (!quick) for (const [miner, endpoint] of miners) seen.set(endpoint.replace(/\/$/, ''), miner);
+  miners = quick ? hot : [...seen].map(([endpoint, miner]) => [miner, endpoint]);
+  if (quick) log(`room at ${hot.map(([m]) => m.slice(0, 8)).join(', ')}; asking right away`);
+  hot = [];
   const why = { unready: 0, full: 0, unfit: 0, silent: 0 };
   await eachOf(miners, 20, async ([named, endpoint]) => {
     let miner = named;
@@ -409,8 +476,10 @@ async function main() {
       if (miner && account !== encodeAddress(miner, 42)) { why.unready++; return; }
       miner = account;
       if (avoid.has(miner) || plans.some((p) => p.miner === miner)) return;
+      known.set(miner, endpoint);
       reader ??= Promise.resolve(cc.createLongSessionRuntime({ api, endpoint, miner, turnTimeoutSeconds })).catch((err) => { reader = undefined; throw err; });
-      const cap = await (await reader).capacity(miner);
+      // Room seen at the newest block is not in the finalized one yet.
+      const cap = quick ? await cc.readMinerCapacity(api, miner, await api.rpc.chain.getBlockHash()) : await (await reader).capacity(miner);
       if (!cap?.fits || !(cap.rate > 0n)) { why.full++; return; }
       // assertRoom refuses these before signing, which would end the run; looking on finds a roomier miner sooner.
       if (cap.free / cap.rate < BigInt(1 + sparePlaces)) { why.full++; return; }
@@ -429,34 +498,9 @@ async function main() {
     const kept = [];
     const ranked = plans.slice(0, 15);
     await eachOf(ranked, 5, async (p) => {
-      try {
-        const res = await fetch(`${explorer}/api/miners/${p.miner}`, { signal: AbortSignal.timeout(10000) });
-        if (!res.ok) return;
-        p.record = settleRecord(await res.json());
-        read++;
-        const recent = p.record;
-        const maybeBusy = recent.closed < 5 && recent.lastPaidHours <= 1;
-        if ((recent.closed >= 5 && recent.ratio >= 0.8 && recent.lastPaidHours <= 6) || maybeBusy) {
-          // The newest channels alone mislead: paid ones close within the hour, unpaid ones only when they time out.
-          const known = olderPages.get(p.miner);
-          const pages = known && Date.now() - known.at < 10 * 60000 ? known.pages : await Promise.all([0, 100, 200, 300, 400].map(async (offset) => {
-            for (let i = 0; i < 3; i++) {
-              if (i) await sleep(3000);
-              const page = await fetch(`${explorer}/api/compute-channels?miner=${p.miner}&limit=100&offset=${offset}`, { signal: AbortSignal.timeout(20000) })
-                .then((x) => (x.ok ? x.json() : null)).catch(() => null);
-              if (Array.isArray(page?.data)) return page.data;
-            }
-            return null;
-          }));
-          if (pages.includes(null)) { log(`not choosing ${p.miner.slice(0, 8)}: its older channels could not be read`); return; }
-          olderPages.set(p.miner, { at: known?.pages === pages ? known.at : Date.now(), pages });
-          p.older = olderRecord(pages.flat(), recent.lastPaidHours);
-          p.busy = maybeBusy;
-          if (maybeBusy || p.older.closed >= 5) p.record = p.older;
-        }
-        if (minerSettles(recent, p.older)) kept.push(p);
-        else log(`not choosing ${p.miner.slice(0, 8)}: ${p.record.settled} settled, ${p.record.timedOut} timed out of its recent channels, last paid ${p.record.lastPaidHours.toFixed(1)} h ago`);
-      } catch { /* explorer slow: skip this one */ }
+      const checked = await checkRecord(p);
+      if (checked) read++;
+      if (checked?.pays) kept.push(p);
     });
     kept.sort((a, b) => ranked.indexOf(a) - ranked.indexOf(b));
     if (read === 0 && plans.length && round < 4) { log('FLOPScan could not be read; asking again in 20 s'); await new Promise((r) => setTimeout(r, 20000)); continue; }
@@ -466,8 +510,9 @@ async function main() {
     break;
   }
   if (plans.length || Date.now() >= scanUntil) break;
-  log(`look ${scan}: ${miners.length} miners, ${why.full} full, ${why.unready} not ready, ${why.silent} silent, ${why.unfit} do not fit; looking again in 20 s`);
-  await sleep(20000);
+  log(`look ${scan}: ${miners.length} miners, ${why.full} full, ${why.unready} not ready, ${why.silent} silent, ${why.unfit} do not fit; looking again`);
+  learning ??= learnPaying().catch((err) => log(`learning who pays failed (${String(err.message).slice(0, 80)})`));
+  hot = await waitForRoom(20000);
   }
   };
   await look();
@@ -602,7 +647,7 @@ async function main() {
   // Free places go within seconds. When all found miners filled up, look again here: a new run needs minutes to start.
   while (!picked && Date.now() < scanUntil) {
     log('every miner found was lost before signing; looking again');
-    await sleep(5000);
+    hot = await waitForRoom(5000);
     await look();
     queue.push(...plans.slice(0, 15));
     picked = await pickNext();
