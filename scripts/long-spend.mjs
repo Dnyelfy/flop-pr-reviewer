@@ -56,6 +56,15 @@ const hexBytes = (h) => Uint8Array.from(Buffer.from(String(h).replace(/^0x/, '')
 
 const dry = env('LONG_DRY', '') === '1';
 const model = env('FLOP_MODEL', 'qwen/qwen3-14b');
+// Registry hash and context of models whose catalog entry may be missing for a moment, G_n per token, attention G_n per
+// million context steps (4 d_attn n_layer), and what a session deposits at most and at least.
+const KNOWN_MODELS = {
+  'qwen/qwen3-14b': { hash: '0x4f8fcb1427199f8eaeaab751b6df123366a5792d021a695223c2c78e9e2634ce', context: 40960, gn: 30, attention: 819n, deposit: '6', least: '4.5', bare: false },
+  // Less crowded (1 Jan 2027): its miners serve hundreds of agents whose channels were opened without an offer, for
+  // about 0.6 FLOP, and settle most of them. So a bare open will do, on a miner whose own record shows it settles.
+  'qwen/qwen3-4b': { hash: '0xf2a08aee12ffc0695999ece482a09fc85dd3d6abed479ea7445533f42cc4da21', context: 40960, gn: 9, attention: 590n, deposit: '2', least: '0.6', bare: true },
+};
+const traits = KNOWN_MODELS[model] ?? KNOWN_MODELS['qwen/qwen3-14b'];
 const language = env('REVIEW_LANGUAGE', 'tr');
 const rpc = env('FLOP_RPC', 'wss://flop-testnet-rpc.publicnode.com,wss://flop-testnet-rpc.rubynodes.io,wss://testnet.flop.network');
 const gateway = env('FLOP_GATEWAY_URL', 'https://gateway.testnet.flop.network');
@@ -67,8 +76,8 @@ const maxEscrow = flopToRaw(env('LONG_MAX_ESCROW_FLOP', '1.5'));
 // and the faucet pays back 2x the gross spend settled since its last grant: at least 10 FLOP, at most 100 in 24 hours.
 // Miners now serve channels opened with their signed offer, which names the deposit: 4.5 or 6 FLOP on most of them.
 // This is the most to accept; the cheapest offer of the chosen miner is taken.
-const depositTarget = flopToRaw(env('SESSION_DEPOSIT_FLOP', '6'));
-const depositMin = flopToRaw(env('MIN_DEPOSIT_FLOP', '4.5'));
+const depositTarget = flopToRaw(env('SESSION_DEPOSIT_FLOP', traits.deposit));
+const depositMin = flopToRaw(env('MIN_DEPOSIT_FLOP', traits.least));
 // Gross spend per faucet grant after which to wait for the faucet; 0 never waits: work until the floor below.
 const perGrant = env('SPEND_PER_GRANT_FLOP', '0');
 const spendPerGrant = Number(perGrant) > 0 ? flopToRaw(perGrant) : 0n;
@@ -105,10 +114,6 @@ const codeChars = Number(env('LONG_CODE_CHARS', '84000'));
 const historyChars = Number(env('LONG_HISTORY_CHARS', '9000'));
 const probeMiners = Number(env('LONG_PROBE_MINERS', '40'));
 const voucherPerGn = 20000000000n; // 2e-8 FLOP per G_n (testnet voucher price)
-// Registry hash and context of models whose catalog entry may be missing for a moment (read 22 Dec 2026).
-const KNOWN_MODELS = {
-  'qwen/qwen3-14b': { hash: '0x4f8fcb1427199f8eaeaab751b6df123366a5792d021a695223c2c78e9e2634ce', context: 40960 },
-};
 
 const QUESTIONS = {
   tr: [
@@ -407,8 +412,8 @@ async function main() {
   // A different slice each session, so the miner reviews varied code.
   const code = slices[Math.floor(Math.random() * slices.length)];
   const promptTokens = BigInt(Math.ceil((code.length + historyChars + 800) / 3.3));
-  const gnPerToken = BigInt(entry?.['x-flop']?.price_sources?.[0]?.gn_per_prompt_token ?? 30);
-  const attention = 819n; // qwen3-14b: 4 d_attn n_layer per million context steps
+  const gnPerToken = BigInt(entry?.['x-flop']?.price_sources?.[0]?.gn_per_prompt_token ?? traits.gn);
+  const { attention } = traits;
   const c = BigInt(replyTokens);
   const turnGn = gnPerToken * (promptTokens + c) + ceilDiv(attention * (promptTokens * promptTokens / 2n + c * promptTokens + c * c / 2n), 1000000n);
   log(`code slice ${code.length} chars (${slices.length} slices); about ${promptTokens} prompt tokens, ${turnGn} G_n per turn`);
@@ -634,7 +639,8 @@ async function main() {
       // The SDK asks once to plan and once more to open. A miner often has no second offer, which loses the opening, so
       // the first is used again while it is fresh; the SDK checks its expiry and that its nonce is unused each time.
       let held = null;
-      runtime = { ...runtime, unconsented: null, offers: async () => [], requestOffer: async () => {
+      let given = [];
+      runtime = { ...runtime, unconsented: traits.bare ? runtime.unconsented : null, offers: async () => [], requestOffer: async () => {
         const lasting = async (list) => {
           const keep = [];
           for (const o of list) if (await offerOutlivesOpening(api, o.offer.expiry)) keep.push(o);
@@ -642,8 +648,9 @@ async function main() {
         };
         if (held && Date.now() - held.at < 60000) {
           const still = await unclaimed(await lasting(held.asked));
-          if (still.length) return still;
+          if (still.length) return (given = still);
         }
+        given = [];
         const asked = await requestOffer();
         held = asked.length ? { asked, at: Date.now() } : null;
         const listed = new Set((await offers(plan.identity).catch(() => [])).map(({ offer }) => String(offer.nonce)));
@@ -654,14 +661,14 @@ async function main() {
         if (!asked.length) log(`${plan.miner.slice(0, 8)} gave no offer`);
         else if (long.length && !free.length) log(`${plan.miner.slice(0, 8)}: its offer is already used by a waiting transaction`);
         else if (asked.every(({ offer }) => offer.maxDuration > BigInt(maxOfferSeconds))) log(`${plan.miner.slice(0, 8)}: its offer lasts longer than ${maxOfferSeconds} blocks`);
-        return free;
+        return (given = free);
       } };
       runtime = patientRuntime(runtime, { throughDrops: (what, fn) => throughDrops(api, what, fn, 4 * 60000), log, sleep });
       session = await cc.LongSession.open({
         api, submitter, journal, miner: plan.miner, endpoint: plan.endpoint, modelIdentity: plan.identity,
         windowSeconds: Number(plan.window), maxLockSeconds: maxOfferSeconds, minOfferWindowSeconds: Number(minWindowBlocks),
         maxTurns: Math.min(maxTurnsWanted, runtime.maxSettlementTurns), turnTimeoutSeconds,
-        maxChannelPlanck: deposit, topUpPlanck: 'required',
+        maxChannelPlanck: deposit, ...(traits.bare ? { minChannelPlanck: depositMin } : {}), topUpPlanck: 'required',
         budgetPlanck: prior + deposit, maxFeeMultiplierRaw: maxFeeMultiplier * 10n ** 18n,
         worstCaseTurnGn: (envelope) => worstGn(price, envelope),
         enclaveKey: hexBytes(plan.enclaveKey), runtime,
@@ -671,12 +678,12 @@ async function main() {
           const m = BigInt((await api.query.transactionPayment.nextFeeMultiplier()).toString());
           if (m > maxFeeMultiplier * 10n ** 18n) throw new Error(`fees rose to ${Number(m / 10n ** 16n) / 100}x`);
           await assertRoom(plan.miner);
-          for (const { offer } of held?.asked ?? []) if (!(await offerOutlivesOpening(api, offer.expiry))) throw new Error('the offer runs out too soon to open safely');
+          for (const { offer } of given) if (!(await offerOutlivesOpening(api, offer.expiry))) throw new Error('the offer runs out too soon to open safely');
           opens++;
         },
       });
       quote = await session.previewTurn(warm);
-      if (!/WithOffer|WithProfiledOffer/.test(quote?.method ?? '')) throw new Error('no signed offer from it right now');
+      if (!traits.bare && !/WithOffer|WithProfiledOffer/.test(quote?.method ?? '')) throw new Error('no signed offer from it right now');
       chosen = plan;
       return true;
     } catch (err) {

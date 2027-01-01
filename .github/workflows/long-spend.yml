@@ -20,6 +20,10 @@ on:
         description: Channel window in runtime blocks (about 1.75 s each)
         type: string
         default: '2400'
+      model:
+        description: Model to buy sessions of (qwen/qwen3-4b or qwen/qwen3-14b)
+        type: string
+        default: 'qwen/qwen3-4b'
       chain:
         description: Start the next run when this one ends (stops at the daily loss limit)
         type: boolean
@@ -100,6 +104,7 @@ jobs:
           LONG_DRY: ${{ !inputs.live && '1' || '' }}
           LONG_MAX_ESCROW_FLOP: ${{ inputs.max_escrow }}
           LONG_WINDOW_BLOCKS: ${{ inputs.window_blocks }}
+          FLOP_MODEL: ${{ inputs.model }}
         run: node scripts/long-spend.mjs
       - name: Save today's fee-loss ledger
         if: always() && inputs.live && hashFiles('.flop-loss/ledger.json') != ''
