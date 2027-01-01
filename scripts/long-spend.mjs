@@ -385,7 +385,12 @@ async function main() {
   const seen = new Map(JSON.parse(readFileSync(new URL('../src/known-miners.json', import.meta.url), 'utf8')).map((u) => [u, null]));
   const plans = [];
   const scanUntil = Date.now() + scanMinutes * 60000;
-  for (let scan = 1; ; scan++) {
+  let scan = 0;
+  /** Looks for miners to open with until some are found or the time is up; fills `plans`. Buys nothing. */
+  const look = async () => {
+  plans.length = 0;
+  for (;;) {
+  scan++;
   if (scan > 1) miners = await findMiners().catch((err) => { log(`the miner list could not be read (${String(err.message).slice(0, 80)})`); return []; });
   // The list names only miners with an open offer right now and is often empty. The offer is asked for from the miner
   // itself, so miners seen before are asked too; their signed proof says who they are.
@@ -464,6 +469,8 @@ async function main() {
   log(`look ${scan}: ${miners.length} miners, ${why.full} full, ${why.unready} not ready, ${why.silent} silent, ${why.unfit} do not fit; looking again in 20 s`);
   await sleep(20000);
   }
+  };
+  await look();
   for (const p of plans.slice(0, 5)) log(`candidate ${p.miner.slice(0, 8)} ${new URL(p.endpoint).host} ${p.ms}ms room ${p.room} settled ${p.record ? `${p.record.settled}/${p.record.closed}` : '?'} rate ${p.allow} window ${p.window} escrow ${rawToFlop(p.escrow)} FLOP, about ${p.turns} turns, ${p.gn} G_n, ~${rawToFlop(p.gn * voucherPerGn)} voucher`);
   if (!plans.length) { log(`no miner fits a channel of at most ${rawToFlop(budget)} FLOP`); output('sessions=0'); await api.disconnect(); return; }
   // One channel, journaled to disk so a later run can reconcile it.
@@ -591,7 +598,16 @@ async function main() {
   }
   return false;
   };
-  if (!(await pickNext())) { log('no candidate miner verified; nothing was bought'); output('sessions=0'); await api.disconnect(); return; }
+  let picked = await pickNext();
+  // Free places go within seconds. When all found miners filled up, look again here: a new run needs minutes to start.
+  while (!picked && Date.now() < scanUntil) {
+    log('every miner found was lost before signing; looking again');
+    await sleep(5000);
+    await look();
+    queue.push(...plans.slice(0, 15));
+    picked = await pickNext();
+  }
+  if (!picked) { log('no candidate miner verified; nothing was bought'); output('sessions=0'); await api.disconnect(); return; }
   log(`verified ${chosen.miner} (${new URL(chosen.endpoint).host})`);
   const structured = await (async () => {
     try {
