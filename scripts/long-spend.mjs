@@ -91,7 +91,9 @@ const maxOfferSeconds = Number(env('MAX_OFFER_SECONDS', '7300'));
 // Such an offer outlasts the job (150 minutes): stop asking in time to close with the miner and see it settle.
 const maxTurnMinutes = Number(env('MAX_TURN_MINUTES', '80'));
 const turnTimeoutSeconds = 300;
-const sparePlaces = Number(env('SPARE_PLACES', '1'));
+// Places a miner must have beyond ours. Openings now land within seconds, so the last place will do as long as none of
+// ours failed in the last day; after a failure, whose fee is lost, this many are asked for again.
+const cautiousSpare = Number(env('SPARE_PLACES', '1'));
 // Places free up for moments only, so a run without a miner keeps looking this long before it ends.
 const scanMinutes = Number(env('SCAN_MINUTES', '12'));
 const safetyBlocks = 40n;
@@ -237,6 +239,11 @@ export function olderRecord(channels, lastPaidHours, nowMs = Date.now()) {
   const closed = settled + timedOut;
   return { settled, timedOut, closed, ratio: closed ? settled / closed : 0, lastPaidHours };
 }
+/** Whether one of our openings failed on chain in the last day; true as well when the list cannot be read. */
+export function openingFailedLately(transactions, address, nowMs = Date.now()) {
+  if (!Array.isArray(transactions)) return true;
+  return transactions.some((t) => t.sender === address && /^openChannel/.test(t.method) && t.success !== true && nowMs - t.timestamp < 24 * 3600e3);
+}
 /** Miners that took a channel of ours in the last day and have not settled it: they do not get another one. */
 export function unpaidMiners(channels, nowMs = Date.now()) {
   return new Set(channels.filter((c) => c.status !== 'settled' && nowMs - c.openedAt < 24 * 3600e3).map((c) => c.miner));
@@ -359,6 +366,17 @@ async function main() {
   // Unknown is not "none": without this list a miner that just took a deposit for nothing could get another one.
   if (!ours) { log('our own channels could not be read, so unpaid miners are unknown; not opening'); output('sessions=0'); return; }
   const avoid = unpaidMiners(ours);
+  let sent = null;
+  for (let i = 0; i < 5 && !sent; i++) {
+    if (i) await sleep(4000);
+    const page = await fetch(`${explorer}/api/accounts/${signer.address}/transactions?limit=60`, { signal: AbortSignal.timeout(15000) })
+      .then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    const rows = Array.isArray(page) ? page : page?.data;
+    // An empty list is the explorer failing: this wallet has sent plenty.
+    if (Array.isArray(rows) && rows.length) sent = rows;
+  }
+  const sparePlaces = openingFailedLately(sent, signer.address) ? cautiousSpare : 0;
+  log(sparePlaces ? 'an opening failed lately or the list could not be read: only miners with a place to spare' : 'no opening failed in the last day: a miner\'s last free place will do');
   if (avoid.size) log(`leaving out miners that have not settled our last channel: ${[...avoid].map((m) => m.slice(0, 8)).join(', ')}`);
   let miners = await findMiners().catch((err) => { log(`the miner list could not be read (${String(err.message).slice(0, 80)})`); return []; });
   log(`${miners.length} miners offer ${model} for at most ${rawToFlop(wanted)} FLOP`);
@@ -570,7 +588,7 @@ async function main() {
     if (!now?.fits) throw new Error('the miner filled up since it was planned');
     // An opening waits minutes in the queue, and one that comes too late for the last place still pays its fee: only
     // take a miner that has a place to spare after everyone already waiting.
-    const waiting = await queuedOpenings(api, miner).catch(() => 0);
+    const waiting = await queuedOpenings(api, miner).catch(() => (sparePlaces ? 0 : 1));
     const places = now.rate > 0n && now.free !== undefined ? Number(now.free / now.rate) : 1;
     if (places - waiting < 1 + sparePlaces) throw new Error(`the miner has too few free places (${places}, ${waiting} waiting)`);
   };

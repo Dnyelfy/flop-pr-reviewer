@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ownChannels, identityFromProof, placesLeft, planFor, rankPlans, turnMessages } from '../scripts/long-spend.mjs';
+import { openingFailedLately, ownChannels, identityFromProof, placesLeft, planFor, rankPlans, turnMessages } from '../scripts/long-spend.mjs';
 
 const H = 'ab'.repeat(32);
 
@@ -123,4 +123,14 @@ test('placesLeft counts only reservations and releases that are still live', () 
   // The runtime in use keeps a plain list.
   assert.equal(placesLeft(ledger.expiries, 100n, 100n, 10n), 8);
   assert.equal(placesLeft([], 100n, 100n, 10n), 10);
+});
+
+test('openingFailedLately sees our failed openings of the last day and treats an unread list as a failure', () => {
+  const now = 1e12;
+  const tx = (o) => ({ sender: 'me', method: 'openChannelWithProfiledOffer', success: true, timestamp: now - 3600e3, ...o });
+  assert.equal(openingFailedLately([tx({})], 'me', now), false);
+  assert.equal(openingFailedLately([tx({ success: false })], 'me', now), true);
+  assert.equal(openingFailedLately([tx({ success: false, timestamp: now - 25 * 3600e3 })], 'me', now), false);
+  assert.equal(openingFailedLately([tx({ success: false, sender: 'other' }), tx({ success: false, method: 'timeout' })], 'me', now), false);
+  assert.equal(openingFailedLately(null, 'me', now), true);
 });
