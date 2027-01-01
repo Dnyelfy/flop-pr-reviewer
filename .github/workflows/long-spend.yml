@@ -126,11 +126,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SESSIONS: ${{ steps.spend.outputs.sessions }}
           HALTED: ${{ steps.spend.outputs.halted }}
+          MODEL: ${{ inputs.model }}
           STUCK: ${{ steps.spend.outputs.stuck }}
           WAITING: ${{ steps.spend.outputs.waiting }}
         run: |
           if [ "$HALTED" = "1" ]; then echo "today's loss limit is reached; the chain stops until a run is started again"; exit 0; fi
-          if [ "$SESSIONS" != "1" ]; then if [ -n "$STUCK" ]; then sleep 1200; elif [ -n "$WAITING" ]; then echo "waiting for the faucet refill"; sleep 600; else sleep 120; fi; fi
+          if [ "$SESSIONS" != "1" ]; then if [ -n "$STUCK" ]; then sleep 1200; elif [ -n "$WAITING" ]; then echo "waiting for the faucet refill"; sleep 600; else sleep 30; fi; fi
+          # Nothing opened on this model: the next run looks on the other one, whose miners are different.
+          NEXT="$MODEL"
+          if [ "$SESSIONS" != "1" ] && [ -z "$WAITING" ]; then
+            if [ "$MODEL" = "qwen/qwen3-4b" ]; then NEXT="qwen/qwen3-14b"; else NEXT="qwen/qwen3-4b"; fi
+          fi
+          echo "the next run looks on $NEXT"
           # GitHub sometimes answers 5xx, and one such answer ended the chain on 31 Dec: ask again, looking first
           # whether the refused request started a run after all.
           for wait in 15 30 60 120 240 300 300 0; do
@@ -138,7 +145,7 @@ jobs:
               --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .head_branch == \"$GITHUB_REF_NAME\" and (.status == \"queued\" or .status == \"in_progress\" or .status == \"waiting\" or .status == \"pending\"))] | length") || OTHERS=0
             if [ "$OTHERS" != "0" ]; then echo "another run is already going"; exit 0; fi
             if gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/long-spend.yml/dispatches" -f ref="$GITHUB_REF_NAME" \
-              -f 'inputs[live]=true' -f "inputs[max_escrow]=${{ inputs.max_escrow }}" -f "inputs[window_blocks]=${{ inputs.window_blocks }}" -f 'inputs[chain]=true'; then echo "started the next run"; exit 0; fi
+              -f 'inputs[live]=true' -f "inputs[max_escrow]=${{ inputs.max_escrow }}" -f "inputs[window_blocks]=${{ inputs.window_blocks }}" -f "inputs[model]=$NEXT" -f 'inputs[chain]=true'; then echo "started the next run"; exit 0; fi
             echo "GitHub did not start the next run; asking again in $wait s"; sleep $wait
           done
           exit 1
