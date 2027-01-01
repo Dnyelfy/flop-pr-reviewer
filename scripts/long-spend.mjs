@@ -367,8 +367,8 @@ async function main() {
   if (!ours) { log('our own channels could not be read, so unpaid miners are unknown; not opening'); output('sessions=0'); return; }
   const avoid = unpaidMiners(ours);
   let sent = null;
-  for (let i = 0; i < 5 && !sent; i++) {
-    if (i) await sleep(4000);
+  for (let i = 0; i < 15 && !sent; i++) {
+    if (i) await sleep(6000);
     const page = await fetch(`${explorer}/api/accounts/${signer.address}/transactions?limit=60`, { signal: AbortSignal.timeout(15000) })
       .then((x) => (x.ok ? x.json() : null)).catch(() => null);
     const rows = Array.isArray(page) ? page : page?.data;
