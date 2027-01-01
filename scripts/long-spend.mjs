@@ -441,6 +441,7 @@ async function main() {
     log(`watching the room of ${paying.size} miners that pay, of ${known.size} known`);
   };
   const restUntil = new Map();
+  const watched = { asked: 0, failed: 0, most: 0, why: '' };
   /** The paying miners that have places to spare now, waiting up to `ms` for one; empty when none gets any. */
   const waitForRoom = async (ms) => {
     const stopAt = Date.now() + ms;
@@ -453,9 +454,12 @@ async function main() {
         const block = list.length ? BigInt((await api.rpc.chain.getHeader()).number.toString()) : 0n;
         ledgers.forEach((raw, k) => {
           const [miner, { endpoint, cap, rate }] = list[k];
-          if (placesLeft(raw.isSome ? raw.unwrap() : null, block, cap, rate) >= 1 + sparePlaces) hot.push([miner, endpoint]);
+          const places = placesLeft(raw.isSome ? raw.unwrap() : null, block, cap, rate);
+          watched.most = Math.max(watched.most, places);
+          if (places >= 1 + sparePlaces) hot.push([miner, endpoint]);
         });
-      } catch { /* the RPC is reconnecting: the next round asks again */ }
+        if (list.length) watched.asked++;
+      } catch (err) { watched.failed++; watched.why = String(err?.message ?? err).slice(0, 80); /* the next round asks again */ }
       // One that has room but gives no offer must not hold up the others.
       for (const [miner] of hot) restUntil.set(miner, Date.now() + 45000);
       if (hot.length || Date.now() >= stopAt) return hot;
@@ -518,14 +522,15 @@ async function main() {
       if (checked?.pays) kept.push(p);
     });
     kept.sort((a, b) => ranked.indexOf(a) - ranked.indexOf(b));
-    if (read === 0 && plans.length && round < 4) { log('FLOPScan could not be read; asking again in 20 s'); await new Promise((r) => setTimeout(r, 20000)); continue; }
+    if (read === 0 && plans.length && round < 4 && !paying.size) { log('FLOPScan could not be read; asking again in 20 s'); await new Promise((r) => setTimeout(r, 20000)); continue; }
     if (read === 0 && plans.length) log('FLOPScan could not be read; no miner is chosen without its settle record');
     // The miners with the better record first; the sort keeps the order within each group.
     plans.splice(0, plans.length, ...kept.sort((a, b) => (a.busy ? 1 : 0) - (b.busy ? 1 : 0)));
     break;
   }
   if (plans.length || Date.now() >= scanUntil) break;
-  log(`look ${scan}: ${miners.length} miners, ${why.full} full, ${why.unready} not ready, ${why.silent} silent, ${why.unfit} do not fit; looking again`);
+  log(`look ${scan}: ${miners.length} miners, ${why.full} full, ${why.unready} not ready, ${why.silent} silent, ${why.unfit} do not fit; watch: ${watched.asked} readings, ${watched.failed} failed${watched.why ? ` (${watched.why})` : ''}, at most ${watched.most} places; looking again`);
+  watched.most = 0;
   learning ??= learnPaying().catch((err) => log(`learning who pays failed (${String(err.message).slice(0, 80)})`));
   hot = await waitForRoom(20000);
   }
