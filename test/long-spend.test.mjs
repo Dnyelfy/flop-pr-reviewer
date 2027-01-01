@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ownChannels, identityFromProof, planFor, rankPlans, turnMessages } from '../scripts/long-spend.mjs';
+import { ownChannels, identityFromProof, placesLeft, planFor, rankPlans, turnMessages } from '../scripts/long-spend.mjs';
 
 const H = 'ab'.repeat(32);
 
@@ -111,4 +111,13 @@ test('a slightly weaker recent record passes only with a long good older one', a
   assert.equal(minerSettles(rec(16, 2), rec(188, 12)), true);
   assert.equal(minerSettles(rec(16, 2), rec(9, 1)), false);
   assert.equal(minerSettles(rec(16, 2), rec(75, 25)), false);
+});
+
+test('placesLeft counts only reservations and releases that are still live', () => {
+  const ledger = { pendingReleaseBlock: 105, pendingReleaseRate: 10, expiries: [{ lapsesAt: 200, rateGnPerSec: 20 }, { lapsesAt: 100, rateGnPerSec: 50 }] };
+  assert.equal(placesLeft(ledger, 100n, 100n, 10n), 7);
+  assert.equal(placesLeft(ledger, 105n, 100n, 10n), 8);
+  assert.equal(placesLeft(null, 100n, 100n, 10n), 10);
+  assert.equal(placesLeft(ledger, 100n, 25n, 10n), 0);
+  assert.equal(placesLeft(null, 100n, 0n, 0n), 0);
 });

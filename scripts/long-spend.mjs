@@ -263,6 +263,18 @@ export function minerSettles(recent, older) {
   return recent.closed < 5 && settlesMostly(older);
 }
 
+/** Free places of a miner at `block`, from its raw capacity ledger and the cap and rate read before. */
+export function placesLeft(ledger, block, cap, rate) {
+  if (!(cap > 0n) || !(rate > 0n)) return 0;
+  const big = (v) => BigInt(String(v));
+  let reserved = 0n;
+  if (ledger) {
+    if (big(ledger.pendingReleaseBlock) > block) reserved += big(ledger.pendingReleaseRate);
+    for (const e of ledger.expiries) if (big(e.lapsesAt) > block) reserved += big(e.rateGnPerSec);
+  }
+  return cap > reserved ? Number((cap - reserved) / rate) : 0;
+}
+
 /**
  * Most spare places first (ten are plenty), since a nearly full miner can fill up before the open lands. Only miners
  * that do at least 80% of the best one's work count first: the voucher follows the work, and it costs the same fee.
@@ -422,9 +434,9 @@ async function main() {
   const paying = new Map();
   let learning = null;
   const learnPaying = async () => {
-    await eachOf([...known], 4, async ([miner, endpoint]) => {
+    await eachOf([...known], 4, async ([miner, size]) => {
       const checked = await checkRecord({ miner }, true);
-      if (checked?.pays) paying.set(miner, endpoint);
+      if (checked?.pays) paying.set(miner, size);
     });
     log(`watching the room of ${paying.size} miners that pay, of ${known.size} known`);
   };
@@ -434,12 +446,14 @@ async function main() {
     const stopAt = Date.now() + ms;
     for (;;) {
       const hot = [];
+      const list = [...paying].filter(([miner]) => (restUntil.get(miner) ?? 0) <= Date.now());
       try {
-        const head = await api.rpc.chain.getBlockHash();
-        await eachOf([...paying], 15, async ([miner, endpoint]) => {
-          if ((restUntil.get(miner) ?? 0) > Date.now()) return;
-          const cap = await cc.readMinerCapacity(api, miner, head).catch(() => null);
-          if (cap?.fits && cap.rate > 0n && cap.free / cap.rate >= BigInt(1 + sparePlaces)) hot.push([miner, endpoint]);
+        // One request for all of them: asking for each in turn made the public RPC stop answering.
+        const ledgers = list.length ? await api.query.computeChannel.minerCapacityLedger.multi(list.map(([miner]) => miner)) : [];
+        const block = list.length ? BigInt((await api.rpc.chain.getHeader()).number.toString()) : 0n;
+        ledgers.forEach((raw, k) => {
+          const [miner, { endpoint, cap, rate }] = list[k];
+          if (placesLeft(raw.isSome ? raw.unwrap() : null, block, cap, rate) >= 1 + sparePlaces) hot.push([miner, endpoint]);
         });
       } catch { /* the RPC is reconnecting: the next round asks again */ }
       // One that has room but gives no offer must not hold up the others.
@@ -476,10 +490,11 @@ async function main() {
       if (miner && account !== encodeAddress(miner, 42)) { why.unready++; return; }
       miner = account;
       if (avoid.has(miner) || plans.some((p) => p.miner === miner)) return;
-      known.set(miner, endpoint);
       reader ??= Promise.resolve(cc.createLongSessionRuntime({ api, endpoint, miner, turnTimeoutSeconds })).catch((err) => { reader = undefined; throw err; });
       // Room seen at the newest block is not in the finalized one yet.
       const cap = quick ? await cc.readMinerCapacity(api, miner, await api.rpc.chain.getBlockHash()) : await (await reader).capacity(miner);
+      // A miner that is full now still tells its size, which the watch between looks needs.
+      if (cap?.cap > 0n && cap.rate > 0n) known.set(miner, { endpoint, cap: cap.cap, rate: cap.rate });
       if (!cap?.fits || !(cap.rate > 0n)) { why.full++; return; }
       // assertRoom refuses these before signing, which would end the run; looking on finds a roomier miner sooner.
       if (cap.free / cap.rate < BigInt(1 + sparePlaces)) { why.full++; return; }
