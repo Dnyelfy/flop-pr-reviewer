@@ -244,6 +244,14 @@ export function olderRecord(channels, lastPaidHours, nowMs = Date.now()) {
   const closed = settled + timedOut;
   return { settled, timedOut, closed, ratio: closed ? settled / closed : 0, lastPaidHours };
 }
+/** Remembers for `ttlMs` which miners were found to pay, with their record; a miner found not to pay is forgotten. */
+export function recentVerdicts(ttlMs = 15 * 60000, now = Date.now) {
+  const kept = new Map();
+  return {
+    set: (miner, verdict) => { if (verdict) kept.set(miner, { at: now(), verdict }); else kept.delete(miner); },
+    get: (miner) => { const k = kept.get(miner); return k && now() - k.at < ttlMs ? k.verdict : null; },
+  };
+}
 /** Whether one of our openings failed on chain in the last day; true as well when the list cannot be read. */
 export function openingFailedLately(transactions, address, nowMs = Date.now()) {
   if (!Array.isArray(transactions)) return true;
@@ -424,8 +432,19 @@ async function main() {
   const seen = new Map(JSON.parse(readFileSync(new URL('../src/known-miners.json', import.meta.url), 'utf8')).map((u) => [u, null]));
   const plans = [];
   const scanUntil = Date.now() + scanMinutes * 60000;
-  /** Reads a miner's settle record into `p` and judges it; null when the explorer did not answer. */
+  /**
+   * Reads a miner's settle record into `p` and judges it; null when the explorer did not answer. A miner found to pay
+   * minutes ago is not asked about again: its free place is gone within seconds and the explorer is often down.
+   */
+  const verdicts = recentVerdicts();
   const checkRecord = async (p, quiet = false) => {
+    const before = quiet ? null : verdicts.get(p.miner);
+    if (before) { Object.assign(p, before); return { p, pays: true }; }
+    const checked = await readRecord(p, quiet);
+    if (checked) verdicts.set(p.miner, checked.pays ? { record: p.record, older: p.older, busy: p.busy } : null);
+    return checked;
+  };
+  const readRecord = async (p, quiet) => {
       try {
         const res = await fetch(`${explorer}/api/miners/${p.miner}`, { signal: AbortSignal.timeout(10000) });
         if (!res.ok) return null;
@@ -444,7 +463,7 @@ async function main() {
             }
             return null;
           }));
-          if (pages.includes(null)) { log(`not choosing ${p.miner.slice(0, 8)}: its older channels could not be read`); return { p, pays: false }; }
+          if (pages.includes(null)) { log(`not choosing ${p.miner.slice(0, 8)}: its older channels could not be read`); return null; }
           olderPages.set(p.miner, { at: known?.pages === pages ? known.at : Date.now(), pages });
           p.older = olderRecord(pages.flat(), recent.lastPaidHours);
           p.busy = maybeBusy;

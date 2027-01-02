@@ -134,3 +134,17 @@ test('openingFailedLately sees our failed openings of the last day and treats an
   assert.equal(openingFailedLately([tx({ success: false, sender: 'other' }), tx({ success: false, method: 'timeout' })], 'me', now), false);
   assert.equal(openingFailedLately(null, 'me', now), true);
 });
+
+test('recentVerdicts keeps a paying miner for its time and forgets one that stopped paying', async () => {
+  const { recentVerdicts } = await import('../scripts/long-spend.mjs');
+  let t = 0;
+  const v = recentVerdicts(1000, () => t);
+  v.set('a', { record: 1 });
+  v.set('b', { record: 2 });
+  t = 999;
+  assert.deepEqual(v.get('a'), { record: 1 });
+  v.set('b', null);
+  assert.equal(v.get('b'), null);
+  t = 1000;
+  assert.equal(v.get('a'), null);
+});
