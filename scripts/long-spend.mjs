@@ -245,7 +245,7 @@ export function olderRecord(channels, lastPaidHours, nowMs = Date.now()) {
   return { settled, timedOut, closed, ratio: closed ? settled / closed : 0, lastPaidHours };
 }
 /** Whether a miner's answer to an offer request says that it is full or paused, rather than that it makes no offers. */
-export const saysNoRoom = (text) => /no free capacity|headroom|temporarily_paused|capacity (is )?(full|exhausted)/i.test(String(text));
+export const saysNoRoom = (text) => /no free capacity|headroom|temporarily_paused|(capacity|slots?) (is |are )?(full|exhausted)/i.test(String(text));
 /** Remembers for `ttlMs` which miners were found to pay, with their record; a miner found not to pay is forgotten. */
 export function recentVerdicts(ttlMs = 15 * 60000, now = Date.now) {
   const kept = new Map();

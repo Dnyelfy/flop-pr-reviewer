@@ -156,3 +156,9 @@ test('saysNoRoom tells a full or paused miner from one that makes no offers', as
   assert.equal(saysNoRoom('{"error":"miner_temporarily_paused"}'), true);
   assert.equal(saysNoRoom('{"error":"not found"}'), false);
 });
+
+test('a miner whose inference slots are full has no room', async () => {
+  const { saysNoRoom } = await import('../scripts/long-spend.mjs');
+  assert.equal(saysNoRoom('{"error":"live GPU inference slots are full"}'), true);
+  assert.equal(saysNoRoom('{"offer":{"slots":4}}'), false);
+});
