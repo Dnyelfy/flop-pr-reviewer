@@ -86,7 +86,7 @@ const feeReserve = flopToRaw(env('FEE_RESERVE_FLOP', '1.5'));
 const keepFloor = flopToRaw(env('MIN_KEEP_FLOP', '10'));
 // Paid to the block author with the open, so it is not dropped while the network is busy.
 // On 29 December most opens that landed tipped 0.06-0.15.
-const openTip = flopToRaw(env('OPEN_TIP_FLOP', '0.25'));
+const openTip = flopToRaw(env('OPEN_TIP_FLOP', '0.5'));
 const maxFeeMultiplier = BigInt(env('MAX_FEE_MULTIPLIER', '100'));
 const maxDailyLoss = Number(env('MAX_DAILY_LOSS_FLOP', '40'));
 const ledgerFile = env('FLOP_LOSS_FILE', '.flop-loss/ledger.json');
