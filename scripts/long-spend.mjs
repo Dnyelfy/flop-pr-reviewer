@@ -456,14 +456,15 @@ async function main() {
       } catch { return null; /* explorer slow: skip this one */ }
   };
   // A full look takes ten seconds or more on top of its pause, and free places go within seconds. So the miners that pay
-  // are learned once per run, and between looks only their room is read, at the newest block, every few seconds.
+  // are learned every few minutes, and between looks only their room is read, at the newest block, every few seconds.
   const known = new Map();
   const paying = new Map();
   let learning = null;
+  let learnedAt = 0;
   const learnPaying = async () => {
     await eachOf([...known], 4, async ([miner, size]) => {
       const checked = await checkRecord({ miner }, true);
-      if (checked?.pays) paying.set(miner, size);
+      if (checked?.pays) paying.set(miner, size); else if (checked) paying.delete(miner);
     });
     log(`watching the room of ${paying.size} miners that pay, of ${known.size} known`);
   };
@@ -559,7 +560,11 @@ async function main() {
   if (plans.length || Date.now() >= scanUntil) break;
   log(`look ${scan}: ${miners.length} miners, ${why.full} full, ${why.unready} not ready, ${why.silent} silent, ${why.unfit} do not fit; watch: ${watched.asked} readings, ${watched.failed} failed${watched.why ? ` (${watched.why})` : ''}, at most ${watched.most} places; looking again`);
   watched.most = 0;
-  learning ??= learnPaying().catch((err) => log(`learning who pays failed (${String(err.message).slice(0, 80)})`));
+  // Learning once left a run without anyone to watch when the first look met few miners or the explorer was down.
+  if (!learning && Date.now() - learnedAt > (paying.size ? 10 : 4) * 60000) {
+    learnedAt = Date.now();
+    learning = learnPaying().catch((err) => log(`learning who pays failed (${String(err.message).slice(0, 80)})`)).finally(() => { learning = null; });
+  }
   hot = await waitForRoom(20000);
   }
   };

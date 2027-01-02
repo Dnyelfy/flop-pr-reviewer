@@ -24,6 +24,15 @@ test('a refusal is not repeated, and a lasting outage ends', async () => {
   await assert.rejects(t.recordAck(1)); assert.equal(a.length, 1);
   await assert.rejects(t.recordCheckpoint(1)); assert.equal(b.length, 6);
 });
+test('a miner that does not know the new channel yet is asked again, but not about another refusal', async () => {
+  let n = 0;
+  assert.ok(await wrap({ connect: async () => { if (n++ < 3) throw new Error('miner /session/info → 401'); return {}; } }).connect());
+  assert.equal(n, 4);
+  for (const [m, calls] of [['miner /session/info → 401', 10], ['session info enclave key mismatch', 1]]) {
+    let k = 0;
+    await assert.rejects(wrap({ connect: async () => { k++; throw new Error(m); } }).connect()); assert.equal(k, calls, m);
+  }
+});
 test('only failures on the way allow the cooperative close', () => {
   const rpc = (e) => /not connected/.test(e.message);
   for (const m of ['https://m/session/turn → 502 ', 'fetch failed', 'WebSocket is not connected']) assert.ok(failedInTransit(new Error(m), rpc), m);
