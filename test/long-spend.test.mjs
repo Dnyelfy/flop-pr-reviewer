@@ -148,3 +148,11 @@ test('recentVerdicts keeps a paying miner for its time and forgets one that stop
   t = 1000;
   assert.equal(v.get('a'), null);
 });
+
+test('saysNoRoom tells a full or paused miner from one that makes no offers', async () => {
+  const { saysNoRoom } = await import('../scripts/long-spend.mjs');
+  assert.equal(saysNoRoom('{"error":"no free capacity for another offer"}'), true);
+  assert.equal(saysNoRoom('{"error":"offer headroom guard: 2 free slot(s), 2 outstanding offer(s) including this one, headroom=3"}'), true);
+  assert.equal(saysNoRoom('{"error":"miner_temporarily_paused"}'), true);
+  assert.equal(saysNoRoom('{"error":"not found"}'), false);
+});

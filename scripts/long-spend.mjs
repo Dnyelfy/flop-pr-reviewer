@@ -244,6 +244,8 @@ export function olderRecord(channels, lastPaidHours, nowMs = Date.now()) {
   const closed = settled + timedOut;
   return { settled, timedOut, closed, ratio: closed ? settled / closed : 0, lastPaidHours };
 }
+/** Whether a miner's answer to an offer request says that it is full or paused, rather than that it makes no offers. */
+export const saysNoRoom = (text) => /no free capacity|headroom|temporarily_paused|capacity (is )?(full|exhausted)/i.test(String(text));
 /** Remembers for `ttlMs` which miners were found to pay, with their record; a miner found not to pay is forgotten. */
 export function recentVerdicts(ttlMs = 15 * 60000, now = Date.now) {
   const kept = new Map();
@@ -626,10 +628,13 @@ async function main() {
   const warm = envelope([{ role: 'user', content: language === 'tr' ? 'Merhaba, hazır mısın? Tek kelimeyle yanıt ver.' : 'Hello, are you ready? Answer in one word.' }], 16);
   /** Verifies the next planned miner that has a signed offer to take; false when none is left. Buys nothing. */
   // The SDK turns every refusal to give an offer into "none"; write down what the miner answered.
+  const refusedRoom = new Set();
   const offerFetch = (miner) => async (input, init) => {
     const res = await fetch(input, init);
+    if (String(input).endsWith('/session/offer')) refusedRoom.delete(miner);
     if (String(input).endsWith('/session/offer') && res.status !== 200) {
       const text = await res.clone().text().catch(() => '');
+      if (saysNoRoom(text)) refusedRoom.add(miner);
       log(`${miner.slice(0, 8)} answered the offer request with HTTP ${res.status}: ${text.replace(/\s+/g, ' ').slice(0, 200)}`);
     }
     return res;
@@ -698,6 +703,7 @@ async function main() {
         enclaveKey: hexBytes(plan.enclaveKey), runtime,
         beforeSpend: async (kind) => {
           if (dry) throw new Error('dry run: nothing is bought');
+          if (refusedRoom.has(plan.miner)) throw new Error('the miner says it has no room');
           if (kind !== 'open' || opens > 0) throw new Error(`refusing ${kind}: one channel per run, no top-ups`);
           const m = BigInt((await api.query.transactionPayment.nextFeeMultiplier()).toString());
           if (m > maxFeeMultiplier * 10n ** 18n) throw new Error(`fees rose to ${Number(m / 10n ** 16n) / 100}x`);
@@ -708,6 +714,9 @@ async function main() {
       });
       quote = await session.previewTurn(warm);
       if (!traits.bare && !/WithOffer|WithProfiledOffer/.test(quote?.method ?? '')) throw new Error('no signed offer from it right now');
+      // Small channels can open without an offer, but not on a miner that just said its places are taken: on 2 Jan that
+      // opening failed on chain and cost its fee.
+      if (refusedRoom.has(plan.miner)) throw new Error('the miner says it has no room');
       chosen = plan;
       return true;
     } catch (err) {
